@@ -44,7 +44,7 @@ The embedded raylib build and compiled-in fonts are shared with Linux. There is 
 
 ## Your first drawing
 
-The game opens in a monitor-sized, resizable window and asks the window manager to maximize it. Press **F11** for borderless mode; press it again to return. Press **Space** to hold time. Drag **from an empty spot in the direction you want the new body to travel**. A longer drag gives it a larger velocity; the arrow shows the direction and speed before you release. A click without a drag plants a stationary mass. Press Space again to watch. Try a sideways launch near the star rather than aiming at its centre. Choose **Star** or **Planet** from the toolbar (or T/P) before planting. A star is a large moving mass, not a fixed point. The dotted path previews the next four simulated seconds of the proposed launch. If the drawing escapes, **F** fits the current system and pauses time; **Original** restores the last named study.
+The game opens in a monitor-sized, resizable window and asks the window manager to maximize it. Press **F11** for the current monitor’s actual fullscreen mode; press it again to restore the previous window. Press **Space** to hold time. Drag **from an empty spot in the direction you want the new body to travel**. A longer drag gives it a larger velocity; the arrow shows the direction and speed before you release. A click without a drag plants a stationary mass. Press Space again to watch. Try a sideways launch near the star rather than aiming at its centre. Choose **Star** or **Planet** from the toolbar (or T/P) before planting. A star is a large moving mass, not a fixed point. The dotted path previews the next four simulated seconds of the proposed launch. If the drawing escapes, **F** fits the current system and pauses time; **Original** restores the last named study.
 
 | Gesture | Result |
 | --- | --- |
@@ -66,11 +66,12 @@ The game opens in a monitor-sized, resizable window and asks the window manager 
 | Z / Layers | Open the lithography panel: freeze active ink, adjust, reorder or remove frozen layers. |
 | N | Start a blank, paused active plate; U can restore the previous arrangement. Frozen ink stays on the sheet. |
 | J / Constellations | Open the six authored challenge plates; your free garden is held separately while playing. |
-| O / Archive | Save or load a named free garden from local storage. |
+| O / Archive | Save or load a named garden or orbital score from local storage. |
+| Y / Score | Enter or resume the separate score editor, leaving the free garden intact. |
 | A | In the free garden, view just the lines. A or Esc returns to editing; Space, pan, zoom and PNG export still work. |
-| X | Export the current clean drawing as a lossless PNG, even in a challenge. |
+| X / Shift + X | Export the current clean drawing / open custom print dimensions, even in a challenge. |
 | S | Toggle optional event sounds (silent initially). |
-| H / Tab / F11 / Q | Field guide / hide or restore the UI / toggle borderless / quit. |
+| H / Tab / F11 / Q | Field guide / hide or restore the UI / toggle monitor fullscreen / quit. |
 
 ## Atelier: a body as a drawing instrument
 
@@ -88,7 +89,47 @@ The four frozen slots are stacked underneath active ink in the order shown. Use 
 
 For a first engraving, freeze the initial Corolla study, then select an orbiting body and press **G**. Choose Freeze & switch (or Switch only if you already froze the active ink). The new frame's origin is the same zero of the drawing sheet as every stored plate. Let time draw a different view; use a different pigment and freeze it too. Frozen plates remain fixed under palette changes (the canvas background can still change), styling changes and frame changes. Pan and zoom project all plates together. **F** fits the current system and visible frozen geometry. **A** shows every visible layer's linework without points or interface; **X** captures the same clean composition.
 
-Clear ink, restore a checkpoint, load another study or make an empty active plate with **N** without erasing any frozen plates. Remove those explicitly in the layer panel; named archive loading replaces the entire garden. This makes switching among compositions a deliberate operation rather than losing a drawing because a body's frame changed. No affine transformations or event timeline are provided yet.
+Clear ink, restore a checkpoint, load another study or make an empty active plate with **N** without erasing any frozen plates. Remove those explicitly in the layer panel; named archive loading replaces the entire garden. This makes switching among compositions a deliberate operation rather than losing a drawing because a body's frame changed. No affine transformations are provided. Use the [orbital score editor](#orbital-scores-time-as-another-brush) to schedule drawing and frame changes in time.
+
+## Orbital scores: time as another brush
+
+Press **Y** or **Score** in the free garden to open the score editor. It starts with the current body arrangement, palette, exposure and drawing reference, but with a fresh recording. Your sandbox (including its frozen stack) stays exactly as it was. **Y / Garden** returns to it; entering again resumes the session's score. **New [N]** captures the suspended free garden as a fresh score. Saving is explicit.
+
+At first, try one of the three demo buttons. The lower rail scrubs to any point, while the markers directly above it select events. Click an event in the right-hand schedule to seek to its time; use **Edit** to change it, or **Delete** to remove it. For a new event, seek to the desired time and choose **Add**. In the draft, use +/- to step fields or click a numerical value and type the exact value. Enter accepts the typed value; Apply then writes the event into the schedule. Esc cancels typed input or the whole draft. For a Create event, click the canvas to set its position; for a body-targeted event, click a moving point or choose its stable ID. A body's ID is shown next to it while editing a draft and is independent of its position in the schedule or body array.
+
+| Score control | Result |
+| --- | --- |
+| Space / play button | Start or pause; starting after the end repeats from zero. |
+| R / Restart | Return to tick zero, paused. All generated layers are rebuilt, not appended. |
+| Timeline | Seek by rebuilding from the initial system. Select an event via the upper marker rail or right-hand list. |
+| Length +/- or numeric field | Set score duration (up to 240 simulated seconds, at least one tick). Length cannot precede a scheduled event. |
+| Add / Edit / Delete | Create or edit an event draft, remove a selected event. E edits the selection or opens a new draft; Delete removes it. |
+| U | Undo last committed schedule edit and rebuild the preview. Undo is not saved. |
+| Minus / Plus / rate button | Change playback speed without changing the physical result. |
+| F / right drag / wheel | Fit composition and pause / pan / zoom. |
+| A / X / Shift + X | View just the linework / quick PNG at drawable size / arbitrary print size. |
+| O | Save or load a named score, preserving definition and playhead. |
+| Y | Return to the suspended free garden. |
+
+The initial bodies are assigned IDs beginning with 1; newly created bodies have explicit unused IDs. Events are ordered by integer ticks at 240 Hz, then by their insertion order; moving an event retains its order for ties. Events at tick zero apply before any integration, and events at the final tick apply before playback ends. A missing target or a limit violation is marked **Skipped**, without redirecting the event to another body. Physics is independent of render FPS, pause, rate, camera, ink and frozen plates.
+
+### The event vocabulary
+
+- **Create**: plant a body with an unused ID, absolute inertial position and velocity, mass and ink.
+- **Mass**: set a target body's mass. **Impulse**: add a vector to its current velocity (not replace it). **Remove**: remove one stable ID.
+- **Record Stop**: hold the finished visible active stroke geometry; gravity continues but no more points are sampled. **Freeze** commits the held ink, or visible live ink, to the frozen stack. **Record Start** starts a clean live drawing, so freeze held ink first if you want to keep it. The four-layer cap never silently erases older prints.
+- **Frame**: start fresh active ink in inertial, mass-center or a specified body's reference. Schedule Freeze immediately before a frame change if you want to preserve the preceding view. Frames share the same drawing origin as the frozen plates.
+- **Style**: set a body's pigment and stroke settings plus head/trail visibility. Hidden paths still accumulate while recording, but are left out of a visible-ink freeze. **Palette** changes the active palette/background; pigments already frozen stay fixed.
+
+### Three editable studies
+
+| Study | What the score does | Try this edit |
+| --- | --- | --- |
+| Rose Window (45 s) | One outer orbit, viewed against two counter-rotating guide moons, makes two five-petal flowers and a gold ring. | Change the first Freeze from 15 s to 10 s for an open gold arc. |
+| Binary Letterpress (60 s) | Two copper rings; a comet enters at 12 s, the first plate is frozen and the frame changes at 25 s, an impulse bends the comet at 40 s. | Move the impulse to 32 s and examine the final stroke. |
+| Silk Loom (48 s) | Three masses in a drifting figure eight weave a ribbon; a scheduled pause in ink creates a gap while the masses keep moving. | Move Record Start from 26 s to 30 s to widen the gap. |
+
+Try seeking directly to a demo's end, then press **A** to see the finished engraving. Restart and play it to see the process. Each example is calculated by the same gravity solver; the event list is a real editable score, not a pre-rendered animation or picture. A demo never overwrites a named archive.
 
 ## Frame and exposure studies
 
@@ -113,14 +154,14 @@ Progress is evaluated after every fixed physics tick, not once per rendered fram
 
 ## Local archive, drawing export and sound
 
-Open **Archive** (O) in the free garden, type a name, and choose **Save new**. Select a saved name in the list and choose **Load selected** to replace the current free garden. Names are 1–40 ASCII letters, digits, spaces, underscores or hyphens; names are compared case-insensitively and existing files are never overwritten. Leading/trailing spaces and reserved device names are invalid. The local archive lives at:
+Open **Archive** (O) in the free garden or the score editor, type a name, and choose **Save new**. Select a saved name and choose **Load selected**. Loading an ordinary garden replaces the free garden; loading a score enters or restores its independent editor. A regular garden can be opened from the free garden, then used as the starting arrangement for a new score. Names are 1–40 ASCII letters, digits, spaces, underscores or hyphens; names are compared case-insensitively and existing files are never overwritten. Leading/trailing spaces and reserved device names are invalid. The local archive lives at:
 
 - Linux: `$XDG_DATA_HOME/gravity-garden` (when the variable names an absolute directory), otherwise `$HOME/.local/share/gravity-garden`.
 - Windows: `%LOCALAPPDATA%\gravity-garden` (fallback: `%USERPROFILE%\AppData\Local\gravity-garden`).
 
-New version-3 `.garden` files also store the frozen stack, including its order, original frame/exposure metadata, resolved pigments and exact layer geometry. Version-2 files load with their individual inks but no frozen plates; version-1 files still load with their original palette-linked colors, full-opacity strokes and visible bodies. All versions store validated floating-point body state, current chronological traces, trail sampling phase, reference frame and follow target, exposure, camera, palette, time controls, planting brush, selection, original study and last-edit checkpoint. A loaded running garden resumes; a paused garden stays paused. Real-time fractional tick remainder, one-step undo history, challenge completion marks and sound preference are session-local and not saved. The archive is for the free garden, so it cannot change the authored constraints of a constellation. Version-3 files are limited to 50 MiB; legacy files retain the 10 MiB limit. Malformed files are rejected without replacing the live world. Atomic no-clobber publication uses a completed temporary file and filesystem hard link; on a filesystem without hard-link support, saving fails safely rather than overwriting.
+New version-4 `.garden` files store an optional score with its initial arrangement, stable event list, duration, palette/reference and playhead, in addition to the current world and frozen stack. Reopening a score reconstructs its exact generated layers and any held ink from zero, at the saved tick, paused for preview. Version-3 files retain their frozen stack, including order, original frame/exposure metadata, resolved pigments and exact layer geometry. Version-2 files load with their individual inks but no frozen plates; version-1 files still load with their original palette-linked colors, full-opacity strokes and visible bodies. All versions store validated floating-point body state, current chronological traces, trail sampling phase, reference frame and follow target, exposure, camera, palette, time controls, planting brush, selection, original study and last-edit checkpoint. A loaded running garden resumes; a paused garden stays paused. Real-time fractional tick remainder, one-step undo history, challenge completion marks and sound preference are session-local and not saved. The archive is for the free garden and score editor, so it cannot change the authored constraints of a constellation. Version-3 and v4 files are limited to 50 MiB; legacy files retain the 10 MiB limit. Malformed files are rejected without replacing the live world. Atomic no-clobber publication uses a completed temporary file and filesystem hard link; on a filesystem without hard-link support, saving fails safely rather than overwriting.
 
-Press **X**, or **Export PNG** in the archive, for a clean image of the current view. It reads the actual drawable at its current pixel resolution (including borderless mode), excluding the title, controls, guide, selection rings, challenge gates and prediction overlay. Every visible frozen layer contributes to the same clean image as active ink. The lossless PNG is written to the `exports` subdirectory of the same local data folder, with a unique timestamped name and no overwrite. Paths are printed to the terminal, and the visible interface reports success or failure. PNG capture supports sides up to 8192 pixels and at most 16,777,216 pixels in total; this bounds the transient framebuffer/encoder memory. Pan and zoom before exporting to compose the picture.
+Press **X**, or **Export PNG** in the archive, for a clean image of the current view. It reads the actual drawable at its current pixel resolution (including fullscreen mode), excluding the title, controls, guide, selection rings, challenge gates and prediction overlay. Every visible frozen layer contributes to the same clean image as active ink. The lossless PNG is written to the `exports` subdirectory of the same local data folder, with a unique timestamped name and no overwrite. Paths are printed to the terminal, and the visible interface reports success or failure. PNG capture supports sides up to 8192 pixels and at most 16,777,216 pixels in total; this bounds the transient framebuffer/encoder memory. Pan and zoom before exporting to compose the picture. **Shift + X** (or **Print size** in the score editor) opens a separate dialog for a true redraw at any positive integer width and height within the same pixel budget, with Current, 1920×1080 and 3840×2160 shortcuts and an option to omit heads. The geometry is projected directly into a render target of those dimensions, not enlarged from the window. An altered aspect ratio changes the framing; ink ribbons retain their screen-pixel widths. Allocation or encoding limits are reported without changing the live drawing.
 
 Sound is completely optional. **S** (or the archive's sound switch) enables two quiet, synthesized filtered-noise event cues for actions and completed plates. There is no music, audio-file loading or background soundtrack. If no audio device is available, the game remains silent. Audio initialization is deferred until requested.
 
@@ -130,6 +171,7 @@ Sound is completely optional. **S** (or the archive's sound switch) enables two 
 - Bodies are softened point masses (`epsilon=0.65`), not colliding disks: close bodies pass through; no merging, bounce or singular force. This is a drawing instrument, not an astrophysics package.
 - Up to 24 masses; mass range 0.05–512, gesture speed limited to 60. A frame consumes at most 0.2 s of real time (192 physics steps at 4×). Long stalls slow simulated time instead of creating an unbounded catch-up loop. Invalid numerical updates are rejected before state is committed.
 - Fading ink retains at most 960 samples per body (32 simulated seconds at 30 Hz); long exposure retains at most 5,760 (192 simulated seconds). Switching to long exposure preserves available samples but cannot recover older discarded ink. Switching back retains the newest 960. The maximum stored sample count is 138,240 across 24 bodies, or 2,211,840 payload bytes for pairs of doubles, excluding container overhead. Older long-exposure geometry is drawn at one in four samples, newest 960 at full resolution, with additional subpixel and viewport culling. This caps ribbon segments at roughly 2,160 per body in the long mode.
+- A score contains at most 256 events and 57,600 fixed ticks (240 seconds). Seek and edits integrate the whole schedule from its initial arrangement through the requested tick; they do not depend on frame history. An event record has a bounded payload; only the current replay and a one-step edit undo are retained. Stopped ink can hold one active plate separately from the four frozen plates, without integrating it.
 - The frozen stack holds up to four plates, each with at most 24 strokes and at most 5,761 points per stroke (including the endpoint); its raw point payload is at most 8,848,896 bytes before container overhead. One undo checkpoint can retain an additional bounded stack and live world. Layer opacity changes only the rendered ink, not stored samples.
 - Soft-edged ink ribbons are reprojected from stored reference-frame coordinates: zoom and pan do not warp old trails. UI scales with window dimensions, while the actual drawable is rendered directly without a low-resolution render texture. On Linux, X11/XWayland resolution and any further fractional-scale compositor resampling are controlled by the window system.
 - Preview copies at most 24 bodies, integrates 960 fixed ticks (four simulated seconds) and returns at most 61 sampled positions in the chosen frame. Recomputed only during a planting or explicit velocity gesture when the velocity changes, at most 15 times/s after the first sample. The live world and accumulated trails are not copied or modified. A chaotic close encounter beyond the preview horizon is not predictable from the displayed line.
@@ -148,11 +190,12 @@ ctest --test-dir build-offscreen --output-on-failure
 ./build-offscreen/gravity-garden --render-check corolla.png
 ```
 
-The embedded raylib GLFW backend does not provide this offscreen mode; it is for the regular desktop build. Development checks used scripted inputs in the actual native client with GLFW Null and Mesa llvmpipe:
+The embedded raylib GLFW backend is for the regular desktop build; offscreen verification uses the external GLFW 3.4 Null backend. Development checks used scripted inputs in the actual native client with GLFW Null and Mesa llvmpipe:
 
-- Lithography: tests exercise v1/v2/v3 compatibility, bounded captures and exact frozen coordinates/pigments; the opt-in native regression also drives layer controls, freeze/frame selection, undo, archive, and actual exported artwork.
+- Orbital scores: core tests compare complete state, chronological samples and frozen plates for 30/60 frame partitions and direct seeks, including simultaneous ordered events and IDs after removal. Three authored demos are checked for applied events and bounded geometry. Native tests drive editing, timeline seek, save/reload, art preview, and arbitrary-resolution prints.
+- Lithography: tests exercise v1/v2/v3/v4 compatibility, bounded captures and exact frozen coordinates/pigments; the opt-in native regression also drives layer controls, freeze/frame selection, undo, archive, and actual exported artwork.
 - Atelier: the opt-in Linux input test drives the desktop entry point. It changes mass, velocity, palette slot, custom RGB, stroke settings and visibility, checks retained trails and compares exported pixels across undo, reload and art-only preview. To retain its actual screenshots, set `GARDEN_NATIVE_ARTIFACTS` to an output directory before running CTest.
-- Living canvas/Garden: deliberately launched a massive star out of view, F fit-and-pause, R checkpoint, Shift-R original study, palettes, predictive preview, follow-target deletion, ink clearing, undo, guide, hidden UI and resize to 860×600. F11 switched to 1920×1080 and restored the small drawable.
+- Living canvas/Garden: deliberately launched a massive star out of view, F fit-and-pause, R checkpoint, Shift-R original study, palettes, predictive preview, follow-target deletion, ink clearing, undo, guide, hidden UI and resize to 860×600. F11 enters the monitor’s current mode through GLFW and returns to the previous window. The Null test checks the actual monitor association and forwards the window-size callback omitted by that backend; physical Hyprland/XWayland behavior remains unverified.
 - Constellations: an incorrect launch failed and retried; all six plates were solved through actual launch drags, forbidden edits were rejected, completion marks appeared, and the free garden's bodies and traces were restored.
 - Archive: the core regression tests verify wrapped long-exposure histories, exact subsequent integration, malformed/oversize files, safe paths and no-clobber publication. The app saved, rejected a duplicate, cleared and reloaded the live world with exact traces and display state, reported a selected file disappearing, and refused archive access within a challenge.
 - Export: actual 1280×800 and 1920×1080 lossless PNGs were pixel-identical to the clean HUD-hidden rendering of the same view. A blocked export destination reported an error without damaging the existing image. The test harness rebinds the OSMesa context after resizing so its software pixel buffer follows the new drawable.
@@ -164,6 +207,6 @@ A real interactive X11/Wayland session, physical mouse, fractional compositor sc
 
 The large Gravity Garden title uses Cormorant Garamond Regular. The controls and reading text use IBM Plex Sans Regular, with Medium reserved for prominent actions and values. All are embedded ASCII subsets under the SIL Open Font License, with their original notices and the naming of the modified subsets in [assets/type](assets/type/).
 
-UI text is rasterized into cached grayscale glyph atlases selected for its actual drawable pixel size, instead of shrinking one large atlas for every label. Text anchors are aligned to the drawable pixel grid; measurements and drawing share the same font metrics. Smaller captions use a larger size and stronger contrast. On Linux the existing X11/XWayland path is retained: any additional resampling by a fractional-scale compositor remains outside the application's control. No compositor setting is changed, and the drawing/export renderer is unchanged.
+UI text is rasterized into cached grayscale glyph atlases selected for its actual drawable pixel size, instead of shrinking one large atlas for every label. Text anchors are aligned to the drawable pixel grid; measurements and drawing share the same font metrics. Smaller captions use a larger size and stronger contrast. On Linux the existing X11/XWayland path is retained: any additional resampling by a fractional-scale compositor remains outside the application's control. No compositor setting is changed.
 
 raylib and its embedded dependencies retain their upstream notices.
