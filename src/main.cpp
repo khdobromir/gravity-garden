@@ -52,7 +52,9 @@ class App {
     static constexpr std::array<double,5> speeds{0.25,0.5,1,2,4};
     double plantMass=1;
     unsigned nextInk=1;
-    bool paused=false, hud=true, help=false, remaximize=false;
+    bool paused=false, hud=true, help=false;
+    struct WindowBounds { int x{},y{},width{},height{}; bool maximized{}; };
+    std::optional<WindowBounds> windowed;
     Gesture drag=Gesture::none;
     Vec start{};
     Vector2 startPx{};
@@ -660,6 +662,39 @@ class App {
         }
         return button;
     }
+    void toggleFullscreen() {
+        // Borderless undecorated windows may stay tiled on XWayland. Enter
+        // GLFW's actual fullscreen state using the monitor's CURRENT mode,
+        // never the old window size or a hard-coded display mode.
+        auto* window=glfwGetCurrentContext();
+        if(!window)return;
+        if(glfwGetWindowMonitor(window)) {
+            if(!windowed)return;
+            const auto b=*windowed;
+            glfwSetWindowMonitor(window,nullptr,b.x,b.y,b.width,b.height,GLFW_DONT_CARE);
+            if(!glfwGetWindowMonitor(window)) {
+                if(b.maximized)MaximizeWindow();
+                windowed.reset();
+            }
+            return;
+        }
+        int count{};
+        auto** monitors=glfwGetMonitors(&count);
+        const int index=GetCurrentMonitor();
+        if(!monitors||index<0||index>=count){say("Fullscreen monitor unavailable");return;}
+        auto* monitor=monitors[index];const auto* mode=glfwGetVideoMode(monitor);
+        if(!mode){say("Fullscreen mode unavailable");return;}
+        const int width=mode->width,height=mode->height,refresh=mode->refreshRate;
+        WindowBounds b;b.maximized=IsWindowMaximized();
+        if(b.maximized)RestoreWindow();
+        glfwGetWindowPos(window,&b.x,&b.y);glfwGetWindowSize(window,&b.width,&b.height);
+        if(b.width<=0||b.height<=0)return;
+        // GLFW owns the fullscreen association; raylib continues receiving
+        // real size callbacks, so the drawable and its viewport resize.
+        glfwSetWindowMonitor(window,monitor,0,0,width,height,refresh);
+        if(glfwGetWindowMonitor(window))windowed=b;
+        else {if(b.maximized)MaximizeWindow();say("Fullscreen request declined");}
+    }
     void navigateCamera(Vector2 mouse) {
         if(auto wheel=GetMouseWheelMove(); wheel!=0)camera.zoomAt(mouse,wheel);
         if(IsMouseButtonDown(MOUSE_BUTTON_RIGHT)) {
@@ -670,17 +705,7 @@ public:
     bool frame() {
         const Vector2 mouse=GetMousePosition();
         if(IsKeyPressed(KEY_Q)&&!archiveOpen&&!hexDraft) return false;
-        if(IsKeyPressed(KEY_F11)) {
-            cancelDrag();
-            if(IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE)) {
-                ToggleBorderlessWindowed();
-                if(remaximize) MaximizeWindow();
-            } else {
-                remaximize=IsWindowMaximized();
-                if(remaximize) RestoreWindow();
-                ToggleBorderlessWindowed();
-            }
-        }
+        if(IsKeyPressed(KEY_F11)) {cancelDrag();toggleFullscreen();}
         if(IsWindowResized()) cancelDrag();
         const bool click=IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
         Action button=Action::none;
