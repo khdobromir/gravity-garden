@@ -1,6 +1,6 @@
 # Gravity Garden
 
-A small, native orbital drawing instrument. Plant masses, give them a velocity, then let gravity draw on an almost-black canvas. No accounts or online services. Sound is off by default. The free garden opens with **Corolla**, five pastel ellipses whose common focus is a moving, massive star. The trails visible at launch are integrated trajectories, not a background image.
+A small, native orbital drawing instrument. Plant masses, give them a velocity, then let gravity draw on an almost-black canvas. Give each body its own ink and reveal its orbit as a print without the moving points. No accounts or online services. Sound is off by default. The free garden opens with **Corolla**, five pastel ellipses whose common focus is a moving, massive star. The trails visible at launch are integrated trajectories, not a background image.
 
 ![Corolla, the first study (original Living Canvas rendering)](docs/corolla.png)
 
@@ -49,13 +49,13 @@ The game opens in a monitor-sized, resizable window and asks the window manager 
 | Gesture | Result |
 | --- | --- |
 | Left drag empty space | Plant a body and set its launch velocity, with a dotted predictive path. Simulation holds still while dragging. |
-| Click a body | Select it; an ordinary drag from a body never changes its velocity. |
+| Click a body / I | Open the free garden’s body inspector / cycle bodies, including ones whose heads are hidden. An ordinary drag from a body never changes its velocity. |
 | V or Alt + left drag on a body | Explicitly replace its velocity (click without movement sets it to zero). Shift-drag moves it instead. |
 | T / P or Star / Planet | Choose the next planting mass: 160 or 1. Both are dynamic bodies. |
 | `[` / `]` or M | Adjust selected or planting mass; M cycles 0.08, 1, 12, 160. Esc deselects or cancels an active drag. |
 | Right drag / wheel / F | Pan / zoom under the pointer / fit current bodies and pause. If extremely dispersed, fit focuses on the selected body or largest mass. |
 | Space / `-` / `+` | Pause or resume / change speed (¼× to 4×); footer controls are clickable too. |
-| Delete or Backspace / U | Remove selected body / undo the most recent committed edit and pause. |
+| Delete or Backspace / U | Remove selected body / undo the most recent edit. Physical undo restores and pauses the arrangement; ink undo leaves the orbit running as it was. |
 | R | Restore the last committed edit checkpoint and fit; an unedited study returns to its starting composition. |
 | Shift + R / Original | Restore the last named study, even after custom editing or clearing. |
 | 1–5 / Study > | Load Corolla, Doublet, Figure eight, Saturnalia or Epicycle; next study cycles through them. |
@@ -66,15 +66,24 @@ The game opens in a monitor-sized, resizable window and asks the window manager 
 | N | Start a blank, paused plate; U can restore the previous arrangement. |
 | J / Constellations | Open the six authored challenge plates; your free garden is held separately while playing. |
 | O / Archive | Save or load a named free garden from local storage. |
+| A | In the free garden, view just the lines. A or Esc returns to editing; Space, pan, zoom and PNG export still work. |
 | X | Export the current clean drawing as a lossless PNG, even in a challenge. |
 | S | Toggle optional event sounds (silent initially). |
 | H / Tab / F11 / Q | Field guide / hide or restore the UI / toggle borderless / quit. |
+
+## Atelier: a body as a drawing instrument
+
+Click a moving point, or press **I** to select the first body without catching it. The inspector’s **< / >** arrows and **I** cycle through every body, even one you’ve made invisible. The six swatches follow the active palette. For a fixed pigment, click the hex field, type or paste six RGB digits (for example `A9CFF2`), then press **Enter**. **Esc** cancels. Selecting a swatch again returns to palette-linked color.
+
+**Width** scales that body’s ribbon from 0.5× to 3×. **Brightness** changes the pigment and its soft edge (25–200%); **Opacity** controls coverage (0–100%). **Body** hides the moving point, and **Trail** hides its line. Neither switch stops gravity or sampling. Try hiding the star and leaving its orbit visible; toggle a hidden trail back on and the retained history reappears. The adjacent motion controls change the selected mass or either velocity component; pause with Space for precise adjustments.
+
+Press **A** to see how the whole drawing reads without any moving points, selections or interface. **X** exports exactly that view; **A** or **Esc** returns without changing individual visibility settings. Unlike A, **Tab** hides only the interface and keeps visible bodies in the picture. **U** after a style change restores the prior ink without rewinding time, clearing a line, or dropping a followed body. **R** restores the physical edit checkpoint with its current styling; **Original** intentionally restores the authored colors. The inspector belongs to the free garden; constellation challenges keep their original editing rules.
 
 ## Frame and exposure studies
 
 The inertial frame draws where bodies actually travelled in the simulation's stationary coordinates. Mass center draws each sample relative to the center of mass **at the time of that sample**. Follow draws relative to a chosen moving body. Switching frames clears obsolete ink rather than shifting historical curves as if the origin were stationary. Removing the followed body returns to inertial coordinates; editing a frame's origin discontinuously also starts fresh ink. Preset loads restore the inertial frame; the palette and exposure choice remain. Rewind/undo work on body state, not the previous ink or follow target.
 
-Try **Epicycle** (5), select the main orbiting planet, and press G to see the moon relative to it. Try **Saturnalia** (4) with the Pelagic palette and long exposure. Four independent palettes recolor the existing geometry; they do not change dynamics or trace history.
+Try **Epicycle** (5), select the main orbiting planet, and press G to see the moon relative to it. Try **Saturnalia** (4) with the Pelagic palette and long exposure. Four independent palettes recolor palette-linked geometry (custom hex colors stay fixed); they do not change dynamics or trace history.
 
 ## Constellations collection
 
@@ -98,7 +107,7 @@ Open **Archive** (O) in the free garden, type a name, and choose **Save new**. S
 - Linux: `$XDG_DATA_HOME/gravity-garden` (when the variable names an absolute directory), otherwise `$HOME/.local/share/gravity-garden`.
 - Windows: `%LOCALAPPDATA%\gravity-garden` (fallback: `%USERPROFILE%\AppData\Local\gravity-garden`).
 
-Version-1 `.garden` files store validated floating-point body state, current chronological traces, trail sampling phase, reference frame and follow target, exposure, camera, palette, time controls, planting brush, selection, original study and last-edit checkpoint. A loaded running garden resumes; a paused garden stays paused. Real-time fractional tick remainder, one-step undo history, challenge completion marks and sound preference are session-local and not saved. The archive is for the free garden, so it cannot change the authored constraints of a constellation. Files are limited to 10 MiB. Malformed files are rejected without replacing the live world. Atomic no-clobber publication uses a completed temporary file and filesystem hard link; on a filesystem without hard-link support, saving fails safely rather than overwriting.
+New version-2 `.garden` files store individual swatches or custom RGB, stroke settings and both visibility switches for live bodies and the edit checkpoint. Version-1 files still load with their original palette-linked colors, full-opacity default strokes and visible bodies. Both versions store validated floating-point body state, current chronological traces, trail sampling phase, reference frame and follow target, exposure, camera, palette, time controls, planting brush, selection, original study and last-edit checkpoint. A loaded running garden resumes; a paused garden stays paused. Real-time fractional tick remainder, one-step undo history, challenge completion marks and sound preference are session-local and not saved. The archive is for the free garden, so it cannot change the authored constraints of a constellation. Files are limited to 10 MiB. Malformed files are rejected without replacing the live world. Atomic no-clobber publication uses a completed temporary file and filesystem hard link; on a filesystem without hard-link support, saving fails safely rather than overwriting.
 
 Press **X**, or **Export PNG** in the archive, for a clean image of the current view. It reads the actual drawable at its current pixel resolution (including borderless mode), excluding the title, controls, guide, selection rings, challenge gates and prediction overlay. The lossless PNG is written to the `exports` subdirectory of the same local data folder, with a unique timestamped name and no overwrite. Paths are printed to the terminal, and the visible interface reports success or failure. PNG capture supports sides up to 8192 pixels and at most 16,777,216 pixels in total; this bounds the transient framebuffer/encoder memory. Pan and zoom before exporting to compose the picture.
 
@@ -121,13 +130,15 @@ The core tests check six-period orbit closure and relative energy drift, unequal
 The desktop client and core tests were built in Release on Debian 13 x86-64. The screenshot above is a real 1280×800 frame drawn by the game with Mesa llvmpipe, **not a mockup or a benchmark**. For an optional offscreen smoke test on Linux, install a system GLFW 3.4 with its Null backend and the OSMesa runtime (Debian: `libglfw3-dev libosmesa6`):
 
 ```sh
-cmake -S . -B build-offscreen -DUSE_EXTERNAL_GLFW=ON -DCMAKE_BUILD_TYPE=Release
+cmake -S . -B build-offscreen -DUSE_EXTERNAL_GLFW=ON -DGARDEN_NATIVE_TESTS=ON -DCMAKE_BUILD_TYPE=Release
 cmake --build build-offscreen --parallel 2
+ctest --test-dir build-offscreen --output-on-failure
 ./build-offscreen/gravity-garden --render-check corolla.png
 ```
 
 The embedded raylib GLFW backend does not provide this offscreen mode; it is for the regular desktop build. Development checks used scripted inputs in the actual native client with GLFW Null and Mesa llvmpipe:
 
+- Atelier: the opt-in Linux input test drives the desktop entry point. It changes mass, velocity, palette slot, custom RGB, stroke settings and visibility, checks retained trails and compares exported pixels across undo, reload and art-only preview. To retain its actual screenshots, set `GARDEN_NATIVE_ARTIFACTS` to an output directory before running CTest.
 - Living canvas/Garden: deliberately launched a massive star out of view, F fit-and-pause, R checkpoint, Shift-R original study, palettes, predictive preview, follow-target deletion, ink clearing, undo, guide, hidden UI and resize to 860×600. F11 switched to 1920×1080 and restored the small drawable.
 - Constellations: an incorrect launch failed and retried; all six plates were solved through actual launch drags, forbidden edits were rejected, completion marks appeared, and the free garden's bodies and traces were restored.
 - Archive: the core regression tests verify wrapped long-exposure histories, exact subsequent integration, malformed/oversize files, safe paths and no-clobber publication. The app saved, rejected a duplicate, cleared and reloaded the live world with exact traces and display state, reported a selected file disappearing, and refused archive access within a challenge.
