@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.24)
 project(GravityGarden VERSION 0.2.0 LANGUAGES C CXX)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-add_library(garden_core src/garden.cpp)
+add_library(garden_core src/garden.cpp src/challenges.cpp)
 target_include_directories(garden_core PUBLIC src)
 target_compile_features(garden_core PUBLIC cxx_std_23)
 
@@ -11,6 +11,9 @@ if(BUILD_TESTING)
   add_executable(garden_tests tests/garden_tests.cpp)
   target_link_libraries(garden_tests PRIVATE garden_core)
   add_test(NAME garden_physics COMMAND garden_tests)
+  add_executable(challenge_tests tests/challenge_tests.cpp)
+  target_link_libraries(challenge_tests PRIVATE garden_core)
+  add_test(NAME garden_constellations COMMAND challenge_tests)
 endif()
 
 option(GARDEN_BUILD_APP "Build the desktop canvas (requires a graphics stack)" ON)
