@@ -19,6 +19,7 @@ Color bodyInk(const Body& body, int palette);
 Color field(int palette);
 void drawGarden(const World& world, const View& view, int selected, int palette);
 void drawTrailsOnly(const World& world, const View& view, int palette);
+void drawFrozenLayers(std::span<const FrozenLayer> layers, const View& view);
 void drawPreview(std::span<const Vec> points, const View& view, Color color);
 void arrow(Vector2 start, Vector2 end, Color color);
 void loadType();

@@ -122,20 +122,17 @@ void View::zoomAt(Vector2 p,double wheel) {
     zoom=std::clamp(zoom*std::pow(1.16,wheel),0.015,18.0);
     center=center+anchor-world(p);
 }
-Color ink(unsigned i,int palette) {
-    constexpr std::array<std::array<Color,6>,4> inks{{
-        {{{255,216,157,255},{161,236,212,255},{182,180,251,255},{160,208,250,255},{249,173,187,255},{237,200,155,255}}},
-        {{{255,220,163,255},{233,174,120,255},{240,116,112,255},{186,147,127,255},{247,187,170,255},{233,211,172,255}}},
-        {{{207,239,250,255},{129,220,223,255},{150,163,248,255},{129,185,235,255},{162,224,184,255},{197,211,225,255}}},
-        {{{255,249,230,255},{208,224,213,255},{222,212,244,255},{183,209,224,255},{236,202,199,255},{224,216,182,255}}}
-    }};
-    return inks[static_cast<std::size_t>(std::clamp(palette,0,3))][i%6];
-}
-Color bodyInk(const Body& body,int palette) {
-    if(!body.style.customRgb) return ink(body.ink,palette);
-    const auto rgb=*body.style.customRgb;
+namespace {
+Color rgbColor(unsigned rgb) {
     return {static_cast<unsigned char>(rgb>>16),static_cast<unsigned char>(rgb>>8),
             static_cast<unsigned char>(rgb),255};
+}
+} // namespace
+Color ink(unsigned i,int palette) {
+    return rgbColor(paletteRgb(i,palette));
+}
+Color bodyInk(const Body& body,int palette) {
+    return rgbColor(body.style.customRgb.value_or(paletteRgb(body.ink,palette)));
 }
 namespace {
 Color trailLight(Color c,double brightness) {
@@ -165,55 +162,83 @@ void label(const char* text,float x,float y,int size,Color c,float tracking) {
 int textWidth(const char* s,int size,float tracking) {
     return static_cast<int>(MeasureTextEx(textFont,s,static_cast<float>(size),tracking).x);
 }
-void drawTrailsOnly(const World& w,const View& view,int palette) {
+namespace {
+// The caller supplies chronological samples plus a final endpoint. Frozen
+// traces use exactly the same geometry, fading and thinning as live paths.
+template<class Point>
+void ribbon(const View& view,std::size_t count,Point point,Color pigment,bool longer,
+            double strokeWidth,double brightness,double alpha) {
+    if(!count || alpha==0) return;
     // A soft-edged ribbon in screen pixels: the camera never changes the ink width.
     // Neighbouring strips share their vertices, so bends have neither cracks nor caps.
-    const auto origin=w.origin();
     constexpr std::array<float,6> widths{-2.7f,-1.05f,-0.30f,0.30f,1.05f,2.7f};
     constexpr std::array<float,6> opacity{0,0.15f,1,1,0.15f,0};
+    const Color col=trailLight(pigment,brightness);
+    const float width=static_cast<float>(strokeWidth);
+    const float alphaScale=static_cast<float>(alpha);
+    // Scale coverage independently of pigment; a brighter mark also lifts its soft edges.
+    std::array<float,widths.size()> offsets{},density{};
+    for(std::size_t k=0;k<widths.size();++k) {
+        offsets[k]=width*widths[k];
+        const float bloom=(k==1 || k==4) ? static_cast<float>(std::max(1.,brightness)) : 1.f;
+        density[k]=alphaScale*opacity[k]*bloom;
+    }
+    Vector2 a=view.screen(point(0)),previousNormal{};
+    auto stamp=[&](Vector2 p,Vector2 normal,std::size_t k,float strength) {
+        rlColor4ub(col.r,col.g,col.b,static_cast<unsigned char>(strength*density[k]));
+        rlVertex2f(p.x+normal.x*offsets[k],p.y+normal.y*offsets[k]);
+    };
+    bool first=true;
+    // Long exposures retain 6x more samples but old geometry is thinned.
+    // Keep the latest 960 samples intact and every fourth older one.
+    const std::size_t old=count>trailCapacity?count-trailCapacity:0;
+    const float base=longer?14.f:22.f;
+    const float span=longer?156.f:192.f;
+    float startAlpha=base;
+    for(std::size_t j=1;j<=count;j=std::min(count+1,j+(j<old?4:1))) {
+        Vector2 z=view.screen(point(j));
+        const float dx=z.x-a.x,dy=z.y-a.y,len=std::hypot(dx,dy);
+        if(len<0.42f) continue;
+        const Vector2 normal{-dy/len,dx/len};
+        if(first){previousNormal=normal;first=false;}
+        const float strength=base+span*static_cast<float>(j)/static_cast<float>(count);
+        if(onscreen(a,z)) {
+            rlCheckRenderBatchLimit(20);
+            for(std::size_t k=0;k+1<widths.size();++k) {
+                stamp(a,previousNormal,k,startAlpha); stamp(a,previousNormal,k+1,startAlpha);
+                stamp(z,normal,k+1,strength); stamp(z,normal,k,strength);
+            }
+        }
+        a=z;previousNormal=normal;startAlpha=strength;
+    }
+}
+} // namespace
+void drawFrozenLayers(std::span<const FrozenLayer> layers,const View& view) {
+    if(layers.empty()) return;
+    rlSetTexture(0);
+    rlBegin(RL_QUADS);
+    // Bottom to top. Coordinates were captured in each layer's drawing
+    // reference, not the current simulation reference; do not subtract origin.
+    for(const auto& layer:layers) {
+        if(!layer.visible || layer.opacity==0) continue;
+        for(const auto& trace:layer.traces) {
+            if(trace.samples.size()<2) continue;
+            ribbon(view,trace.samples.size()-1,[&](std::size_t j){return trace.samples[j];},
+                   rgbColor(trace.rgb),layer.longExposure,trace.width,trace.brightness,
+                   trace.opacity*layer.opacity);
+        }
+    }
+    rlEnd();
+}
+void drawTrailsOnly(const World& w,const View& view,int palette) {
+    const auto origin=w.origin();
     rlSetTexture(0);
     rlBegin(RL_QUADS);
     for(std::size_t n=0;n<w.bodies().size();++n) {
         const auto& b=w.bodies()[n]; const auto& path=w.trail(n);
-        if(!path.size() || !b.style.showTrail || b.style.opacity==0) continue;
-        const Color col=trailLight(bodyInk(b,palette),b.style.brightness);
-        const float width=static_cast<float>(b.style.width);
-        const float alphaScale=static_cast<float>(b.style.opacity);
-        // Scale coverage independently of pigment; a brighter mark also lifts its soft edges.
-        std::array<float,widths.size()> offsets{},density{};
-        for(std::size_t k=0;k<widths.size();++k) {
-            offsets[k]=width*widths[k];
-            const float bloom=(k==1 || k==4) ? static_cast<float>(std::max(1.,b.style.brightness)) : 1.f;
-            density[k]=alphaScale*opacity[k]*bloom;
-        }
-        Vector2 a=view.screen(path[0]),previousNormal{};
-        auto stamp=[&](Vector2 p,Vector2 normal,std::size_t k,float strength) {
-            rlColor4ub(col.r,col.g,col.b,static_cast<unsigned char>(strength*density[k]));
-            rlVertex2f(p.x+normal.x*offsets[k],p.y+normal.y*offsets[k]);
-        };
-        bool first=true;
-        // Long exposures retain 6x more samples but old geometry is thinned.
-        // Keep the latest 960 samples intact and every fourth older one.
-        const std::size_t old=path.size()>trailCapacity?path.size()-trailCapacity:0;
-        const float base=w.longExposure()?14.f:22.f;
-        const float span=w.longExposure()?156.f:192.f;
-        float startAlpha=base;
-        for(std::size_t j=1;j<=path.size();j=std::min(path.size()+1,j+(j<old?4:1))) {
-            Vector2 z=view.screen(j==path.size()?b.position-origin:path[j]);
-            float dx=z.x-a.x,dy=z.y-a.y,len=std::hypot(dx,dy);
-            if(len<0.42f) continue;
-            const Vector2 normal{-dy/len,dx/len};
-            if(first){previousNormal=normal;first=false;}
-            const float strength=base+span*static_cast<float>(j)/static_cast<float>(path.size());
-            if(onscreen(a,z)) {
-                rlCheckRenderBatchLimit(20);
-                for(std::size_t k=0;k+1<widths.size();++k) {
-                    stamp(a,previousNormal,k,startAlpha); stamp(a,previousNormal,k+1,startAlpha);
-                    stamp(z,normal,k+1,strength); stamp(z,normal,k,strength);
-                }
-            }
-            a=z;previousNormal=normal;startAlpha=strength;
-        }
+        if(!b.style.showTrail) continue;
+        ribbon(view,path.size(),[&](std::size_t j){return j==path.size()?b.position-origin:path[j];},
+               bodyInk(b,palette),w.longExposure(),b.style.width,b.style.brightness,b.style.opacity);
     }
     rlEnd();
 }
