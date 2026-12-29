@@ -1,0 +1,32 @@
+#pragma once
+
+#include "garden.hpp"
+#include <expected>
+#include <filesystem>
+#include <string>
+#include <string_view>
+
+namespace gg {
+struct GardenRecord {
+    World world;
+    std::optional<std::vector<Body>> baseline;
+    Vec center{};
+    double zoom=1;
+    int study=0,originalStudy=0,selected=-1,rate=2,palette=0;
+    double plantMass=1;
+    unsigned nextInk=1;
+    bool paused=false;
+};
+// One world with 24 long-exposure trails fits comfortably beneath this cap.
+inline constexpr std::size_t maxArchiveBytes=10*1024*1024;
+[[nodiscard]] std::filesystem::path archiveDirectory();
+// Publish a fully encoded file without overwriting an existing destination.
+[[nodiscard]] std::expected<std::filesystem::path,std::string>
+writeNewFile(const std::filesystem::path& destination,std::span<const char> bytes);
+[[nodiscard]] std::expected<std::vector<std::string>,std::string>
+listGardens(const std::filesystem::path& directory);
+[[nodiscard]] std::expected<std::filesystem::path,std::string>
+saveGarden(const std::filesystem::path& directory,std::string_view name,const GardenRecord& record);
+[[nodiscard]] std::expected<GardenRecord,std::string>
+loadGarden(const std::filesystem::path& directory,std::string_view name);
+} // namespace gg

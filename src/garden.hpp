@@ -41,6 +41,7 @@ public:
     void setExposure(bool longer);
     void clear() { samples_.clear(); first_=0; }
     [[nodiscard]] std::size_t size() const { return samples_.size(); }
+    [[nodiscard]] std::size_t capacity() const { return capacity_; }
     [[nodiscard]] Vec operator[](std::size_t i) const {
         return samples_[(first_+i)%capacity_];
     }
@@ -64,6 +65,10 @@ public:
     bool setReference(Reference reference, std::size_t body=0);
     void setExposure(bool longer);
     void clearTraces();
+    [[nodiscard]] unsigned phase() const { return phase_; }
+    // Restore exact chronological histories after establishing the body set,
+    // reference and exposure. All validation happens before committing.
+    bool restoreTrails(unsigned phase, std::vector<Trail> trails);
     // Hypothetical initial conditions, integrated without copying the live trails.
     [[nodiscard]] std::vector<Vec> predict(Body b, std::optional<std::size_t> replace=std::nullopt) const;
     bool add(Body b);

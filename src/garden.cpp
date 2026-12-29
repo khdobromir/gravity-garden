@@ -89,6 +89,17 @@ void World::clearTraces() {
         trails_[i].append(bodies_[i].position-center);
     }
 }
+bool World::restoreTrails(unsigned phase,std::vector<Trail> trails) {
+    if(phase>=8 || trails.size()!=bodies_.size()) return false;
+    const auto cap=longExposure_?longTrailCapacity:trailCapacity;
+    for(const auto& trace:trails) {
+        if(trace.capacity()!=cap || !trace.size() || trace.size()>cap) return false;
+        for(std::size_t j=0;j<trace.size();++j) if(!finite(trace[j])) return false;
+    }
+    phase_=phase;
+    trails_=std::move(trails);
+    return true;
+}
 bool World::add(Body b) {
     if (bodies_.size()==maxBodies || !valid(b)) return false;
     bodies_.push_back(b);
