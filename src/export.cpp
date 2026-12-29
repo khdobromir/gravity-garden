@@ -8,23 +8,18 @@
 #include <span>
 
 namespace gg {
-std::expected<std::filesystem::path,std::string> exportDrawing(const std::filesystem::path& directory) {
+bool validExportSize(int width,int height) noexcept {
+    return width>0 && height>0 && width<=8192 && height<=8192 &&
+           static_cast<long long>(width)*height<=16'777'216;
+}
+
+std::expected<std::filesystem::path,std::string> exportImage(const std::filesystem::path& directory,Image image) {
     if(directory.empty()) return std::unexpected("No local export directory");
-    auto* context=glfwGetCurrentContext();
-    if(!context) return std::unexpected("No graphics context");
-    int width{},height{};
-    glfwGetFramebufferSize(context,&width,&height);
-    // Read the real framebuffer, rather than a scaled logical/window resolution.
-    // Bound a single export's transient allocation (RGBA pixels + PNG encoder).
-    if(width<=0||height<=0||width>8192||height>8192||
-       static_cast<long long>(width)*height>16'777'216)
-        return std::unexpected("Drawable size outside PNG export limits");
-    rlDrawRenderBatchActive();
-    Image image{rlReadScreenPixels(width,height),width,height,1,PIXELFORMAT_UNCOMPRESSED_R8G8B8A8};
-    if(!image.data) return std::unexpected("Could not read the drawable");
+    if(!validExportSize(image.width,image.height)) return std::unexpected("Image size outside PNG export limits");
+    if(!image.data || image.format!=PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 || image.mipmaps!=1)
+        return std::unexpected("Expected a complete RGBA8 drawing");
     int size=0;
     auto* data=ExportImageToMemory(image,".png",&size);
-    UnloadImage(image);
     if(!data||size<=0) {
         if(data) MemFree(data);
         return std::unexpected("Could not encode PNG");
@@ -34,6 +29,21 @@ std::expected<std::filesystem::path,std::string> exportDrawing(const std::filesy
     const auto path=directory/("garden-"+std::to_string(ticks)+".png");
     auto result=writeNewFile(path,std::span<const char>(reinterpret_cast<const char*>(data),static_cast<std::size_t>(size)));
     MemFree(data);
+    return result;
+}
+std::expected<std::filesystem::path,std::string> exportDrawing(const std::filesystem::path& directory) {
+    if(directory.empty()) return std::unexpected("No local export directory");
+    auto* context=glfwGetCurrentContext();
+    if(!context) return std::unexpected("No graphics context");
+    int width{},height{};
+    glfwGetFramebufferSize(context,&width,&height);
+    if(!validExportSize(width,height)) return std::unexpected("Drawable size outside PNG export limits");
+    // Read the real framebuffer, rather than a scaled logical/window resolution.
+    rlDrawRenderBatchActive();
+    Image image{rlReadScreenPixels(width,height),width,height,1,PIXELFORMAT_UNCOMPRESSED_R8G8B8A8};
+    if(!image.data) return std::unexpected("Could not read the drawable");
+    auto result=exportImage(directory,image);
+    UnloadImage(image);
     return result;
 }
 } // namespace gg
