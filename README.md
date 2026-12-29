@@ -29,18 +29,20 @@ ctest --test-dir build-core --output-on-failure
 
 ## Your first drawing
 
-The game opens in a monitor-sized, resizable window and asks the window manager to maximize it. Press **F11** for borderless mode; press it again to return. Press **Space** to hold time. Drag **from an empty spot in the direction you want the new body to travel**. A longer drag gives it a larger velocity; the arrow shows the direction and speed before you release. A click without a drag plants a stationary mass. Press Space again to watch. Try a sideways launch near the star rather than aiming at its centre.
+The game opens in a monitor-sized, resizable window and asks the window manager to maximize it. Press **F11** for borderless mode; press it again to return. Press **Space** to hold time. Drag **from an empty spot in the direction you want the new body to travel**. A longer drag gives it a larger velocity; the arrow shows the direction and speed before you release. A click without a drag plants a stationary mass. Press Space again to watch. Try a sideways launch near the star rather than aiming at its centre. Choose Star or Planet (T/P) before planting. A star is a massive moving body, not a fixed point. If the drawing escapes, F fits the current system and pauses time; Original restores the last named study.
 
 | Gesture | Result |
 | --- | --- |
 | Left drag empty space | Plant a body and set its launch velocity. The simulation holds still while dragging. |
-| Click a body / drag from it | Select / replace its velocity. Shift-drag moves it instead. |
+| Click a body / V or Alt + drag | Select without altering velocity / explicitly replace its velocity. Shift-drag moves it instead. |
+| T / P or Star / Planet | Choose the next planting mass: 160 or 1. Both are dynamic bodies. |
 | `[` / `]` | Decrease / increase selected mass, or the next planting mass if nothing is selected. |
 | `M` | Cycle mass presets: 0.08, 1, 12, 160. Esc deselects or cancels an active drag. |
-| Right drag / wheel / `F` | Pan / zoom under the pointer / recenter and fit the default study view. |
+| Right drag / wheel / `F` | Pan / zoom under the pointer / fit current bodies and pause. If extremely dispersed, fit focuses on the selected body or largest mass. |
 | Space / `-` / `+` | Pause or resume / change speed (¼× to 4×); footer controls are clickable too. |
 | Delete or Backspace / `U` | Remove selected body / undo the most recent committed edit and pause. |
-| `R` | Return to your most recently edited arrangement; unedited studies return to their starting composition. |
+| `R` | Return to your most recently edited arrangement and fit; unedited studies return to their starting composition. |
+| Shift + R / Original | Restore last named study even after custom editing or clearing. |
 | `1` / `2` / `3` | Load Corolla, Doublet or Figure eight. Loading a new study replaces the current canvas. |
 | `N` | Start a blank, paused plate; U can restore the previous scene. |
 | `H` / Tab / F11 / `Q` | Open the field guide / hide or restore the UI / toggle borderless / quit. |

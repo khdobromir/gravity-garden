@@ -27,7 +27,7 @@ struct Hud {
     bool paused, help;
     const char* message;
 };
-enum class Action { none, pause, speed, help };
+enum class Action { none, pause, speed, help, star, planet, fit, restore };
 Action hudHit(Vector2 p);
 void drawHud(const Hud& hud);
 } // namespace gg

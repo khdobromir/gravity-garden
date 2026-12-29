@@ -22,8 +22,9 @@ bool onscreen(Vector2 p,Vector2 q) {
 }
 constexpr int margin=24;
 Rectangle button(int i) {
-    const float x=static_cast<float>(GetScreenWidth()-margin-258);
-    return {x+std::array{0.f,90.f,180.f}[i],static_cast<float>(GetScreenHeight()-50),80,28};
+    const int w=GetScreenWidth(),h=GetScreenHeight();
+    if(i<3) return {static_cast<float>(w-margin-258+i*90),static_cast<float>(h-50),80,28};
+    return {static_cast<float>(margin+(i-3)*90),94,80,28};
 }
 void line(float x,float y,float end,Color c) { DrawLineEx({x,y},{end,y},1,c); }
 void badge(int i,const char* text) {
@@ -48,7 +49,7 @@ Vec View::world(Vector2 p) const {
 }
 void View::zoomAt(Vector2 p,double wheel) {
     auto anchor=world(p);
-    zoom=std::clamp(zoom*std::pow(1.16,wheel),0.12,18.0);
+    zoom=std::clamp(zoom*std::pow(1.16,wheel),0.015,18.0);
     center=center+anchor-world(p);
 }
 Color ink(unsigned i) {
@@ -127,8 +128,8 @@ void arrow(Vector2 a,Vector2 b,Color c) {
     DrawLineEx(b,{b.x-8*ux-4*uy,b.y-8*uy+4*ux},1.3f,c);
 }
 Action hudHit(Vector2 p) {
-    for(int i=0;i<3;++i) if(CheckCollisionPointRec(p,button(i)))
-        return std::array{Action::pause,Action::speed,Action::help}[i];
+    for(int i=0;i<7;++i) if(CheckCollisionPointRec(p,button(i)))
+        return std::array{Action::pause,Action::speed,Action::help,Action::star,Action::planet,Action::fit,Action::restore}[i];
     return Action::none;
 }
 void drawHud(const Hud& s) {
@@ -146,10 +147,11 @@ void drawHud(const Hud& s) {
     label(info,w-margin-textWidth(info,15),59,15,middle);
     line(x,h-65,w-margin,rule);
     DrawCircle(x+4,h-36,3.8f,ink(s.color));
-    std::snprintf(info,sizeof(info),"%s  /  MASS %.3g",s.selected<0?"PLANT":"SELECTED",s.mass);
+    std::snprintf(info,sizeof(info),"%s  /  MASS %.3g",s.selected<0?(s.mass>=40?"STAR":"PLANET"):"SELECTED",s.mass);
     label(info,x+17,h-49,17,paper,0.8f);
-    label(!*s.message?(s.selected<0?"Drag empty space to launch":"Drag body for velocity"):s.message,
+    label(!*s.message?(s.selected<0?"Drag empty space to launch":"V-drag to set velocity"):s.message,
         x+17,h-29,16,middle,0.4f);
+    badge(3,"Star [T]");badge(4,"Planet [P]");badge(5,"Fit [F]");badge(6,"Original");
     badge(0,s.paused?"Resume":"Pause"); badge(1,"Speed"); badge(2,s.help?"Close [H]":"Guide [H]");
     if(s.help) {
         const float right=static_cast<float>(w-margin), left=right-346,top=90;
@@ -158,11 +160,11 @@ void drawHud(const Hud& s) {
         label("FIELD GUIDE",left+17,top+16,16,paper,2);
         line(left+17,top+41,right-17,rule);
         constexpr std::array<std::pair<const char*,const char*>,12> rows{{
-            {"Left drag","Plant + set velocity"},{"Drag a body","Change its velocity"},
+            {"Left drag","Plant + set velocity"},{"V / Alt + drag","Change its velocity"},
             {"Shift + drag body","Move body"},{"Right drag / wheel","Pan / zoom"},
-            {"[ ]  /  M","Fine / preset mass"},{"Space  /  - +","Pause / time scale"},
-            {"Delete  /  Esc","Remove / deselect"},{"R  /  U","Restart / undo edit"},
-            {"1  2  3","Load a study"},{"N  /  F","Blank canvas / recenter"},
+            {"T / P  /  [ ] M","Star / planet / mass"},{"Space  /  - +","Pause / time scale"},
+            {"Delete  /  Esc","Remove / deselect"},{"R / Shift-R / U","Edit / study / undo"},
+            {"1  2  3","Load a study"},{"N  /  F","Blank / fit and pause"},
             {"Tab  /  H","Hide UI / guide"},{"F11  /  Q","Borderless / quit"}}};
         float y=top+55;
         for(auto [key,value]:rows) {

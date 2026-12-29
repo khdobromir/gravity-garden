@@ -17,7 +17,7 @@ class App {
     World scene=specimen(0);
     View camera;
     Clock clock;
-    int study=0, selected=-1, rate=2;
+    int study=0, originalStudy=0, selected=-1, rate=2;
     static constexpr std::array<double,5> speeds{0.25,0.5,1,2,4};
     double plantMass=1;
     unsigned nextInk=1;
@@ -40,9 +40,30 @@ class App {
     }
     void say(const char* line) { notice=line;noticeUntil=GetTime()+2.3; }
     void preset(int i) {
-        scene=specimen(i); study=i; selected=-1; baseline.reset();undo.reset();
+        scene=specimen(i); study=originalStudy=i; selected=-1; baseline.reset();undo.reset();
         camera={}; drag=Gesture::none; clock.reset();paused=false; nextInk=1;
         say("Study loaded");
+    }
+    void fit() {
+        paused=true; clock.reset();
+        camera={};
+        if(scene.bodies().empty()) return;
+        Vec lo=scene.bodies().front().position, hi=lo;
+        for(const auto& b:scene.bodies()) {
+            lo.x=std::min(lo.x,b.position.x);lo.y=std::min(lo.y,b.position.y);
+            hi.x=std::max(hi.x,b.position.x);hi.y=std::max(hi.y,b.position.y);
+        }
+        const Vec middle=lo*0.5+hi*0.5, span=hi-lo;
+        const double z=std::min({1.6,90.0/std::max(1.0,span.x),58.0/std::max(1.0,span.y)});
+        if(z<0.015 || !std::isfinite(z)) {
+            const auto bodies=scene.bodies();
+            const auto& focus=selected>=0?bodies[selected]:*std::ranges::max_element(bodies,{},&Body::mass);
+            camera.center=focus.position;
+            say("System dispersed . centered on one body");
+        } else {
+            camera.center=middle;camera.zoom=z;
+            say("Current bodies fitted");
+        }
     }
     int hit(Vector2 mouse) const {
         int result=-1; float best=15*15;
@@ -115,14 +136,22 @@ public:
                 edited(std::move(before)); camera={}; clock.reset(); paused=true;
                 say("Empty canvas . drag to plant");
             }
-            if(IsKeyPressed(KEY_R)) {
-                if(baseline) { restore(*baseline); say("Back to last arrangement"); }
+            if(IsKeyPressed(KEY_R) || (click&&button==Action::restore)) {
+                if((click&&button==Action::restore)||IsKeyDown(KEY_LEFT_SHIFT)||IsKeyDown(KEY_RIGHT_SHIFT)) {
+                    preset(originalStudy); say("Original study restored");
+                } else if(baseline) {restore(*baseline); fit(); paused=true;say("Back to last edit");}
                 else if(study>=0) preset(study);
             }
             if(IsKeyPressed(KEY_U)&&undo) {
-                restore(*undo); baseline=*undo; undo.reset(); paused=true; say("Last edit undone");
+                restore(*undo); baseline=*undo; undo.reset(); fit(); say("Last edit undone");
             }
-            if(IsKeyPressed(KEY_F)) camera={};
+            if(IsKeyPressed(KEY_F)||(click&&button==Action::fit)) fit();
+            if(IsKeyPressed(KEY_T)||(click&&button==Action::star)) {
+                selected=-1;plantMass=160;say("Star brush . drag empty space");
+            }
+            if(IsKeyPressed(KEY_P)||(click&&button==Action::planet)) {
+                selected=-1;plantMass=1;say("Planet brush . drag empty space");
+            }
             if(selected>=0 && (IsKeyPressed(KEY_DELETE)||IsKeyPressed(KEY_BACKSPACE))) {
                 auto before=snapshot(); scene.remove(selected); selected=-1;
                 edited(std::move(before)); say("Body removed");
@@ -136,8 +165,11 @@ public:
             }
             if(click && button==Action::none && !overOverlay(mouse) && (!hud || mouse.y<h-64)) {
                 selected=hit(mouse); start=camera.world(mouse);startPx=mouse;
-                if(selected>=0) drag=IsKeyDown(KEY_LEFT_SHIFT)||IsKeyDown(KEY_RIGHT_SHIFT)?Gesture::move:Gesture::velocity;
-                else if(scene.bodies().size()<maxBodies) drag=Gesture::plant;
+                if(selected>=0) {
+                    if(IsKeyDown(KEY_LEFT_SHIFT)||IsKeyDown(KEY_RIGHT_SHIFT)) drag=Gesture::move;
+                    else if(IsKeyDown(KEY_V)||IsKeyDown(KEY_LEFT_ALT)||IsKeyDown(KEY_RIGHT_ALT)) drag=Gesture::velocity;
+                    else say("Selected . V-drag to launch");
+                } else if(scene.bodies().size()<maxBodies) drag=Gesture::plant;
                 else say("Plate full . remove a body");
                 clock.reset();
             }
@@ -147,12 +179,12 @@ public:
             const Vec v=launchVelocity(end-start);
             const bool moved=std::hypot(mouse.x-startPx.x,mouse.y-startPx.y)>3;
             if(drag==Gesture::plant) {
-                if(scene.add({start,moved?v:Vec{},plantMass,nextInk})) {
+                if(scene.add({start,moved?v:Vec{},plantMass,plantMass>=40?0u:nextInk})) {
                     nextInk=nextInk%5+1; edited(std::move(before));say("Body planted");
                 }
-            } else if(moved && selected>=0) {
+            } else if((moved || drag==Gesture::velocity) && selected>=0) {
                 auto b=scene.bodies()[selected];
-                if(drag==Gesture::move) b.position=b.position+(end-start); else b.velocity=v;
+                if(drag==Gesture::move) b.position=b.position+(end-start); else b.velocity=moved?v:Vec{};
                 if(scene.edit(selected,b)) {edited(std::move(before));say("Arrangement updated");}
             }
             drag=Gesture::none;
@@ -168,7 +200,7 @@ public:
         ClearBackground({6,9,13,255});
         drawGarden(scene,camera,hud?selected:-1);
         if(drag!=Gesture::none) {
-            auto color=ink(selected<0?nextInk:scene.bodies()[selected].ink);
+            auto color=ink(selected<0?(plantMass>=40?0u:nextInk):scene.bodies()[selected].ink);
             DrawRing(startPx,4,5,0,360,32,color);
             arrow(startPx,mouse,color);
             if(hud) {
@@ -179,8 +211,17 @@ public:
             }
         }
         if(hud) {
+            bool visible=false;
+            for(const auto& b:scene.bodies()) {
+                auto p=camera.screen(b.position);
+                visible=visible||(p.x>=0&&p.x<=GetScreenWidth()&&p.y>=0&&p.y<=GetScreenHeight());
+            }
+            if(!help&&drag==Gesture::none&&!scene.bodies().empty()&&!visible) {
+                constexpr const char* text="Outside the plate . F to fit and pause";
+                label(text,(GetScreenWidth()-textWidth(text,17))/2.f,GetScreenHeight()/2.f,17,ink(1));
+            }
             drawHud({study>=0?titles[study]:"Custom",study,selected,static_cast<int>(scene.bodies().size()),
-                selected<0?nextInk:scene.bodies()[selected].ink,
+                selected<0?(plantMass>=40?0u:nextInk):scene.bodies()[selected].ink,
                 selected<0?plantMass:scene.bodies()[selected].mass,speeds[rate],paused,help,
                 GetTime()<noticeUntil?notice.c_str():""});
         }
