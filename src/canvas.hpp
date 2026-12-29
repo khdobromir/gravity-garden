@@ -15,8 +15,10 @@ struct View {
 };
 inline constexpr std::array<const char*,4> paletteNames{"Aurora","Ember","Pelagic","Porcelain"};
 Color ink(unsigned index, int palette=0);
+Color bodyInk(const Body& body, int palette);
 Color field(int palette);
 void drawGarden(const World& world, const View& view, int selected, int palette);
+void drawTrailsOnly(const World& world, const View& view, int palette);
 void drawPreview(std::span<const Vec> points, const View& view, Color color);
 void arrow(Vector2 start, Vector2 end, Color color);
 void loadType();
@@ -33,6 +35,7 @@ struct Hud {
     Reference reference;
     bool longExposure;
     const char* message;
+    std::optional<Color> selectedInk=std::nullopt;
 };
 enum class Action { none, pause, speed, help, star, planet, fit, restore,
                     palette, frame, exposure, next, erase, catalog, retry, advance, archive };
@@ -40,6 +43,18 @@ Action hudHit(Vector2 p);
 Rectangle guideRect();
 bool hudOccludes(Vector2 p, bool help);
 void drawHud(const Hud& hud);
+
+enum class InspectorControl { none, previous, next, close, mass, velocityX, velocityY,
+                              swatch, hex, width, brightness, opacity, showBody, showTrail };
+struct InspectorHit {
+    InspectorControl control=InspectorControl::none;
+    int value=0; // -1 / +1 for a step, palette slot for a swatch
+};
+InspectorHit inspectorHit(Vector2 p);
+bool inspectorOccludes(Vector2 p);
+void drawInspector(const Body& body, int selected, int count, int palette,
+                   std::optional<std::string_view> hexDraft=std::nullopt);
+
 struct ChallengeHud {
     std::size_t index;
     ChallengeStatus status;

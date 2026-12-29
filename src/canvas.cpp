@@ -131,6 +131,23 @@ Color ink(unsigned i,int palette) {
     }};
     return inks[static_cast<std::size_t>(std::clamp(palette,0,3))][i%6];
 }
+Color bodyInk(const Body& body,int palette) {
+    if(!body.style.customRgb) return ink(body.ink,palette);
+    const auto rgb=*body.style.customRgb;
+    return {static_cast<unsigned char>(rgb>>16),static_cast<unsigned char>(rgb>>8),
+            static_cast<unsigned char>(rgb),255};
+}
+namespace {
+Color trailLight(Color c,double brightness) {
+    // At unity keep the original pigment. Shadows deepen below unity;
+    // brighter marks pick up a little paper-white without clipping the hue.
+    auto channel=[brightness](unsigned char value) -> unsigned char {
+        return static_cast<unsigned char>(std::lround(brightness<=1
+            ? value*brightness : value+(255-value)*0.6*(brightness-1)));
+    };
+    return {channel(c.r),channel(c.g),channel(c.b),255};
+}
+} // namespace
 Color field(int palette) {
     constexpr std::array<Color,4> backgrounds{{{6,9,13,255},{13,8,8,255},{5,10,16,255},{11,12,15,255}}};
     return backgrounds[static_cast<std::size_t>(std::clamp(palette,0,3))];
@@ -148,7 +165,7 @@ void label(const char* text,float x,float y,int size,Color c,float tracking) {
 int textWidth(const char* s,int size,float tracking) {
     return static_cast<int>(MeasureTextEx(textFont,s,static_cast<float>(size),tracking).x);
 }
-void drawGarden(const World& w,const View& view,int selected,int palette) {
+void drawTrailsOnly(const World& w,const View& view,int palette) {
     // A soft-edged ribbon in screen pixels: the camera never changes the ink width.
     // Neighbouring strips share their vertices, so bends have neither cracks nor caps.
     const auto origin=w.origin();
@@ -158,12 +175,21 @@ void drawGarden(const World& w,const View& view,int selected,int palette) {
     rlBegin(RL_QUADS);
     for(std::size_t n=0;n<w.bodies().size();++n) {
         const auto& b=w.bodies()[n]; const auto& path=w.trail(n);
-        if(!path.size()) continue;
-        const Color col=ink(b.ink,palette);
+        if(!path.size() || !b.style.showTrail || b.style.opacity==0) continue;
+        const Color col=trailLight(bodyInk(b,palette),b.style.brightness);
+        const float width=static_cast<float>(b.style.width);
+        const float alphaScale=static_cast<float>(b.style.opacity);
+        // Scale coverage independently of pigment; a brighter mark also lifts its soft edges.
+        std::array<float,widths.size()> offsets{},density{};
+        for(std::size_t k=0;k<widths.size();++k) {
+            offsets[k]=width*widths[k];
+            const float bloom=(k==1 || k==4) ? static_cast<float>(std::max(1.,b.style.brightness)) : 1.f;
+            density[k]=alphaScale*opacity[k]*bloom;
+        }
         Vector2 a=view.screen(path[0]),previousNormal{};
         auto stamp=[&](Vector2 p,Vector2 normal,std::size_t k,float strength) {
-            rlColor4ub(col.r,col.g,col.b,static_cast<unsigned char>(strength*opacity[k]));
-            rlVertex2f(p.x+normal.x*widths[k],p.y+normal.y*widths[k]);
+            rlColor4ub(col.r,col.g,col.b,static_cast<unsigned char>(strength*density[k]));
+            rlVertex2f(p.x+normal.x*offsets[k],p.y+normal.y*offsets[k]);
         };
         bool first=true;
         // Long exposures retain 6x more samples but old geometry is thinned.
@@ -190,8 +216,14 @@ void drawGarden(const World& w,const View& view,int selected,int palette) {
         }
     }
     rlEnd();
+}
+void drawGarden(const World& w,const View& view,int selected,int palette) {
+    drawTrailsOnly(w,view,palette);
+    const auto origin=w.origin();
     for(std::size_t i=0;i<w.bodies().size();++i) {
-        const auto& b=w.bodies()[i]; auto p=view.screen(b.position-origin); auto c=ink(b.ink,palette);
+        const auto& b=w.bodies()[i];
+        if(!b.style.showBody) continue;
+        const auto p=view.screen(b.position-origin); const auto c=bodyInk(b,palette);
         if(!onscreen(p,p)) continue;
         const float r=2.2f+1.12f*static_cast<float>(std::log1p(b.mass));
         // A small local halo, never a full-screen bloom.
@@ -271,7 +303,7 @@ void drawHud(const Hud& s) {
     badge(10,"Study >");
     badge(11,"Clear ink");
     line(x,h-65,w-margin,rule);
-    DrawCircle(x+4,h-36,3.8f,ink(s.color,s.palette));
+    DrawCircle(x+4,h-36,3.8f,s.selectedInk.value_or(ink(s.color,s.palette)));
     std::snprintf(info,sizeof(info),"%s  /  MASS %.3g",s.selected<0?(s.mass>=40?"STAR":"PLANET"):"SELECTED",s.mass);
     label(info,x+17,h-49,17,paper,0.8f);
     label(!*s.message?(s.selected<0?"Drag empty space to launch":"V-drag velocity / Shift-drag move"):s.message,
@@ -286,7 +318,7 @@ void drawHud(const Hud& s) {
         line(left+17,top+38,right-17,rule);
         constexpr std::array<std::pair<const char*,const char*>,20> rows{{
             {"Left drag empty","Plant + set launch velocity"},
-            {"Click body","Select without changing velocity"},
+            {"Click body / I","Inspect body / cycle selection"},
             {"V / Alt + drag","Set selected body's velocity"},
             {"Shift + drag","Move a body"},
             {"T / P  /  [ ] M","Star / planet / mass adjustment"},
@@ -299,7 +331,7 @@ void drawHud(const Hud& s) {
             {"X  /  S","Export clean PNG / optional sound"},
             {"B  /  G","Cycle frame / follow selection"},
             {"K  /  L","Palette / exposure length"},
-            {"C","Clear ink (keep bodies)"},
+            {"C  /  A","Clear ink / view trails alone"},
             {"Space  /  - +","Pause / time scale"},
             {"Delete  /  Esc","Remove / deselect or cancel"},
             {"Tab  /  H","Hide UI / guide"},
@@ -313,6 +345,123 @@ void drawHud(const Hud& s) {
     EndMode2D();
 }
 
+namespace {
+// The hit targets and drawing use the same logical-space layout, even on HiDPI screens.
+struct Instrument {
+    Rectangle panel{logicalWidth()-margin-300,134,300,382};
+    Rectangle box(float left,float top,float width,float height) const {
+        return {panel.x+left,panel.y+top,width,height};
+    }
+    Rectangle nav(int i) const { return box(196+i*28,16,24,24); }
+    Rectangle swatch(int i) const { return box(14+i*27,82,25,26); }
+    Rectangle hex() const { return box(187,82,99,26); }
+    Rectangle toggle(int i) const { return box(14+i*140,234,132,25); }
+    Rectangle step(float y,int sign) const {return box(sign<0?158:260,y,26,23);}
+};
+constexpr std::array<InspectorControl,3> navControls{
+    InspectorControl::previous,InspectorControl::next,InspectorControl::close};
+struct StepRow { InspectorControl control; const char* name; float y; };
+constexpr std::array<StepRow,6> stepRows{{
+    {InspectorControl::width,"Width",138},
+    {InspectorControl::brightness,"Brightness",166},
+    {InspectorControl::opacity,"Opacity",194},
+    {InspectorControl::mass,"Mass",289},
+    {InspectorControl::velocityX,"Velocity X",317},
+    {InspectorControl::velocityY,"Velocity Y",345}
+}};
+void instrumentKey(Rectangle r,const char* text,Color color) {
+    const bool hot=CheckCollisionPointRec(logical(GetMousePosition()),r);
+    if(hot) DrawRectangleRec(r,{27,39,45,245});
+    DrawRectangleLinesEx(r,1,hot?middle:rule);
+    label(text,r.x+(r.width-textWidth(text,16,0.f))*.5f,r.y+(r.height-16)*.5f,16,color,0.f);
+}
+} // namespace
+
+InspectorHit inspectorHit(Vector2 mouse) {
+    const auto p=logical(mouse); const Instrument ui;
+    auto hit=[&](Rectangle r){return CheckCollisionPointRec(p,r);};
+    if(!hit(ui.panel)) return {};
+    for(int i=0;i<3;++i) if(hit(ui.nav(i))) return {navControls[i],0};
+    for(int i=0;i<6;++i) if(hit(ui.swatch(i))) return {InspectorControl::swatch,i};
+    if(hit(ui.hex())) return {InspectorControl::hex,0};
+    for(auto row:stepRows)
+        for(int sign:{-1,1}) if(hit(ui.step(row.y,sign))) return {row.control,sign};
+    if(hit(ui.toggle(0))) return {InspectorControl::showBody,0};
+    if(hit(ui.toggle(1))) return {InspectorControl::showTrail,0};
+    return {};
+}
+bool inspectorOccludes(Vector2 mouse) {
+    return CheckCollisionPointRec(logical(mouse),Instrument{}.panel);
+}
+void drawInspector(const Body& body,int selected,int count,int palette,std::optional<std::string_view> hexDraft) {
+    const Instrument ui; const auto r=ui.panel;
+    const auto current=bodyInk(body,palette), accent=ink(1,palette);
+    char text[64]{};
+    BeginMode2D(Camera2D{{},{},0,uiScale()});
+    DrawRectangleRec(r,panel);
+    DrawRectangleLinesEx(r,1,rule);
+    std::snprintf(text,sizeof text,"ATELIER  /  %02d OF %02d",selected+1,count);
+    label(text,r.x+14,r.y+9,12,middle,1.f);
+    DrawTextEx(folioFont,"Body inspector",{r.x+13,r.y+23},24,0.f,paper);
+    instrumentKey(ui.nav(0),"<",middle);
+    instrumentKey(ui.nav(1),">",middle);
+    instrumentKey(ui.nav(2),"x",middle);
+    line(r.x+14,r.y+53,r.x+r.width-14,rule);
+
+    auto caption=[&](float y,const char* title){label(title,r.x+14,r.y+y,12,dim,1.3f);};
+    caption(64,"INK");
+    const char* guidance=hexDraft?"ENTER sets  /  ESC cancels":"Swatches  /  click hex to mix";
+    label(guidance,r.x+r.width-14-textWidth(guidance,12,0.2f),r.y+64,12,middle,0.2f);
+    const auto pointer=logical(GetMousePosition());
+    for(int i=0;i<6;++i) {
+        const auto cell=ui.swatch(i); const auto color=ink(i,palette);
+        const bool active=!body.style.customRgb && body.ink%6==static_cast<unsigned>(i);
+        if(active || CheckCollisionPointRec(pointer,cell))
+            DrawRectangleLinesEx(cell,1,active?color:rule);
+        DrawRectangleRec({cell.x+5,cell.y+6,cell.width-10,cell.height-12},color);
+    }
+    const auto input=ui.hex();
+    DrawRectangleLinesEx(input,1,hexDraft?accent:body.style.customRgb?middle:rule);
+    if(hexDraft && !hexDraft->empty())
+        std::snprintf(text,sizeof text,"#%.*s",static_cast<int>(std::min<std::size_t>(6,hexDraft->size())),hexDraft->data());
+    else if(hexDraft) std::snprintf(text,sizeof text,"#RRGGBB");
+    else std::snprintf(text,sizeof text,"#%02X%02X%02X",static_cast<unsigned>(current.r),
+                       static_cast<unsigned>(current.g),static_cast<unsigned>(current.b));
+    label(text,input.x+9,input.y+5,15,hexDraft&&hexDraft->empty()?dim:paper,0.65f);
+
+    caption(119,"STROKE");
+    const auto sample=trailLight(current,body.style.brightness);
+    DrawLineEx({r.x+225,r.y+125},{r.x+285,r.y+125},static_cast<float>(1.4*body.style.width),
+               alpha(sample,static_cast<int>(215*body.style.opacity)));
+    line(r.x+14,r.y+226,r.x+r.width-14,rule);
+    for(int i=0;i<2;++i) {
+        const auto key=ui.toggle(i);
+        const bool visible=i==0?body.style.showBody:body.style.showTrail;
+        if(CheckCollisionPointRec(pointer,key)) DrawRectangleRec(key,{27,39,45,245});
+        DrawRectangleLinesEx(key,1,rule);
+        DrawCircleLines(static_cast<int>(key.x+12),static_cast<int>(key.y+12),4.f,visible?accent:dim);
+        if(visible) DrawCircleV({key.x+12,key.y+12},2.1f,accent);
+        const char* what=i==0?(visible?"Body: visible":"Body: hidden"):(visible?"Trail: visible":"Trail: hidden");
+        label(what,key.x+23,key.y+5,14,visible?paper:middle,0.25f);
+    }
+    caption(270,"MOTION");
+    for(auto row:stepRows) {
+        switch(row.control) {
+            case InspectorControl::width:std::snprintf(text,sizeof text,"%gx",body.style.width); break;
+            case InspectorControl::brightness:std::snprintf(text,sizeof text,"%.0f%%",body.style.brightness*100); break;
+            case InspectorControl::opacity:std::snprintf(text,sizeof text,"%.0f%%",body.style.opacity*100); break;
+            case InspectorControl::mass:std::snprintf(text,sizeof text,"%.3g",body.mass); break;
+            case InspectorControl::velocityX:std::snprintf(text,sizeof text,"%.3g",body.velocity.x); break;
+            case InspectorControl::velocityY:std::snprintf(text,sizeof text,"%.3g",body.velocity.y); break;
+            default:break;
+        }
+        label(row.name,r.x+17,r.y+row.y+3,16,paper,0.3f);
+        instrumentKey(ui.step(row.y,-1),"-",middle);
+        label(text,r.x+222-textWidth(text,15,0.25f)*.5f,r.y+row.y+4,15,middle,0.25f);
+        instrumentKey(ui.step(row.y,1),"+",middle);
+    }
+    EndMode2D();
+}
 Action challengeHudHit(Vector2 p) {
     const auto q=logical(p);
     if(CheckCollisionPointRec(q,modeButton(true))) return Action::catalog;
