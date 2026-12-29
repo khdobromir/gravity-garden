@@ -1,6 +1,6 @@
 # Gravity Garden
 
-A small, native orbital drawing instrument. Plant masses, give them a velocity, then let gravity draw on an almost-black canvas. No accounts, online services or audio. The free garden opens with **Corolla**, five pastel ellipses whose common focus is a moving, massive star. The trails visible at launch are integrated trajectories, not a background image.
+A small, native orbital drawing instrument. Plant masses, give them a velocity, then let gravity draw on an almost-black canvas. No accounts or online services. Sound is off by default. The free garden opens with **Corolla**, five pastel ellipses whose common focus is a moving, massive star. The trails visible at launch are integrated trajectories, not a background image.
 
 ![Corolla, the first study (original Living Canvas rendering)](docs/corolla.png)
 
@@ -27,6 +27,21 @@ cmake --build build-core --parallel 2
 ctest --test-dir build-core --output-on-failure
 ```
 
+## Build on Windows (not yet verified)
+
+Use a recent Visual Studio 2022 C++ toolchain with the Desktop development with C++ workload and C++23 standard-library support (including `std::expected`), CMake 3.24+, Git and an OpenGL 3.3 driver. The following is the intended x64 build procedure; neither a native Windows build nor a cross-compile has been run:
+
+```powershell
+git clone https://github.com/khdobromir/gravity-garden.git
+cd gravity-garden
+cmake -S . -B build-win -G "Visual Studio 17 2022" -A x64
+cmake --build build-win --config Release
+ctest --test-dir build-win -C Release --output-on-failure
+.\build-win\Release\gravity-garden.exe
+```
+
+The embedded raylib build and compiled-in fonts are shared with Linux. There is no Windows installer or claimed tested Windows binary.
+
 ## Your first drawing
 
 The game opens in a monitor-sized, resizable window and asks the window manager to maximize it. Press **F11** for borderless mode; press it again to return. Press **Space** to hold time. Drag **from an empty spot in the direction you want the new body to travel**. A longer drag gives it a larger velocity; the arrow shows the direction and speed before you release. A click without a drag plants a stationary mass. Press Space again to watch. Try a sideways launch near the star rather than aiming at its centre. Choose **Star** or **Planet** from the toolbar (or T/P) before planting. A star is a large moving mass, not a fixed point. The dotted path previews the next four simulated seconds of the proposed launch. If the drawing escapes, **F** fits the current system and pauses time; **Original** restores the last named study.
@@ -50,6 +65,9 @@ The game opens in a monitor-sized, resizable window and asks the window manager 
 | C / Clear ink | Clear the drawing while keeping all bodies and velocities. |
 | N | Start a blank, paused plate; U can restore the previous arrangement. |
 | J / Constellations | Open the six authored challenge plates; your free garden is held separately while playing. |
+| O / Archive | Save or load a named free garden from local storage. |
+| X | Export the current clean drawing as a lossless PNG, even in a challenge. |
+| S | Toggle optional event sounds (silent initially). |
 | H / Tab / F11 / Q | Field guide / hide or restore the UI / toggle borderless / quit. |
 
 ## Frame and exposure studies
@@ -73,6 +91,19 @@ Press **J** (or the Constellations button) to browse six authored orbital proble
 
 Progress is evaluated after every fixed physics tick, not once per rendered frame. Each plate has a finite simulated-time horizon and explicit geometric constraints; a finished plate demonstrates that specific finite interval, not indefinite astronomical stability. Pausing and thinking consume no simulated time, and retries are unlimited. Completion marks remain during the session; no points, penalty, or locked plates.
 
+## Local archive, drawing export and sound
+
+Open **Archive** (O) in the free garden, type a name, and choose **Save new**. Select a saved name in the list and choose **Load selected** to replace the current free garden. Names are 1–40 ASCII letters, digits, spaces, underscores or hyphens; names are compared case-insensitively and existing files are never overwritten. Leading/trailing spaces and reserved device names are invalid. The local archive lives at:
+
+- Linux: `$XDG_DATA_HOME/gravity-garden` (when the variable names an absolute directory), otherwise `$HOME/.local/share/gravity-garden`.
+- Windows: `%LOCALAPPDATA%\gravity-garden` (fallback: `%USERPROFILE%\AppData\Local\gravity-garden`).
+
+Version-1 `.garden` files store validated floating-point body state, current chronological traces, trail sampling phase, reference frame and follow target, exposure, camera, palette, time controls, planting brush, selection, original study and last-edit checkpoint. A loaded running garden resumes; a paused garden stays paused. Real-time fractional tick remainder, one-step undo history, challenge completion marks and sound preference are session-local and not saved. The archive is for the free garden, so it cannot change the authored constraints of a constellation. Files are limited to 10 MiB. Malformed files are rejected without replacing the live world. Atomic no-clobber publication uses a completed temporary file and filesystem hard link; on a filesystem without hard-link support, saving fails safely rather than overwriting.
+
+Press **X**, or **Export PNG** in the archive, for a clean image of the current view. It reads the actual drawable at its current pixel resolution (including borderless mode), excluding the title, controls, guide, selection rings, challenge gates and prediction overlay. The lossless PNG is written to the `exports` subdirectory of the same local data folder, with a unique timestamped name and no overwrite. Paths are printed to the terminal, and the visible interface reports success or failure. PNG capture supports sides up to 8192 pixels and at most 16,777,216 pixels in total; this bounds the transient framebuffer/encoder memory. Pan and zoom before exporting to compose the picture.
+
+Sound is completely optional. **S** (or the archive's sound switch) enables two quiet, synthesized filtered-noise event cues for actions and completed plates. There is no music, audio-file loading or background soundtrack. If no audio device is available, the game remains silent. Audio initialization is deferred until requested.
+
 ## Physical and visual rules
 
 - All bodies exert mutual gravity; ink color and on-screen radius do not affect the force. The solver uses double precision, normalized units (`G=6`) and kick–drift–kick leapfrog at a constant 1/240 simulated second. The pairwise accelerations derive from the same softened potential used by the energy test.
@@ -95,7 +126,15 @@ cmake --build build-offscreen --parallel 2
 ./build-offscreen/gravity-garden --render-check corolla.png
 ```
 
-The embedded raylib GLFW backend does not provide this offscreen mode; it is for the regular desktop build. During development, a linker-instrumented run of the real client exercised a massive star's intentional launch out of view, F fit-and-pause, R checkpoint, Shift-R original study, palette switching, predictive preview, follow-target deletion, ink clearing, undo, guide, hidden UI and actual resize to 860×600. In GLFW Null mode, F11 switched the drawable to 1920×1080 and back to 860×600. An interactive X11/Wayland session, physical mouse, Windows, fractional compositor scaling and performance on the owner's laptop were **not** verified. In a separate linker-instrumented native flow, an incorrect launch failed and retried, all six plates were solved by dragging their marked launch bodies, forbidden edits were rejected, the collection recorded completions, and the original free garden was restored. There is no save/load, image export from the UI, sound or production release package yet. See [DESIGN.md](DESIGN.md) for scope.
+The embedded raylib GLFW backend does not provide this offscreen mode; it is for the regular desktop build. Development checks used scripted inputs in the actual native client with GLFW Null and Mesa llvmpipe:
+
+- Living canvas/Garden: deliberately launched a massive star out of view, F fit-and-pause, R checkpoint, Shift-R original study, palettes, predictive preview, follow-target deletion, ink clearing, undo, guide, hidden UI and resize to 860×600. F11 switched to 1920×1080 and restored the small drawable.
+- Constellations: an incorrect launch failed and retried; all six plates were solved through actual launch drags, forbidden edits were rejected, completion marks appeared, and the free garden's bodies and traces were restored.
+- Archive: the core regression tests verify wrapped long-exposure histories, exact subsequent integration, malformed/oversize files, safe paths and no-clobber publication. The app saved, rejected a duplicate, cleared and reloaded the live world with exact traces and display state, reported a selected file disappearing, and refused archive access within a challenge.
+- Export: actual 1280×800 and 1920×1080 lossless PNGs were pixel-identical to the clean HUD-hidden rendering of the same view. A blocked export destination reported an error without damaging the existing image. The test harness rebinds the OSMesa context after resizing so its software pixel buffer follows the new drawable.
+- Audio: the default startup made no audio initialization attempt. Explicit enabling without an audio device failed safely; the game remained usable and silent.
+
+A real interactive X11/Wayland session, physical mouse, fractional compositor scaling, physical audio playback, Windows and performance on the owner's laptop were **not** verified in this environment. Linux x86-64 development packages are standalone archives, not universal installers. See [DESIGN.md](DESIGN.md) for scope.
 
 ## Typeface notes
 
