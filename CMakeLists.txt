@@ -48,3 +48,23 @@ if(GARDEN_BUILD_APP)
   target_include_directories(gravity-garden PRIVATE "${generated}")
   target_link_libraries(gravity-garden PRIVATE garden_core raylib)
 endif()
+
+# Opt-in native input/render regression on Linux with GLFW Null and OSMesa.
+# The everyday build and headless core suite do not need either dependency.
+option(GARDEN_NATIVE_TESTS "Build the offscreen atelier interaction test" OFF)
+if(GARDEN_NATIVE_TESTS)
+  if(NOT GARDEN_BUILD_APP OR NOT BUILD_TESTING OR NOT CMAKE_SYSTEM_NAME STREQUAL "Linux"
+      OR NOT USE_EXTERNAL_GLFW STREQUAL "ON" OR NOT CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang)$")
+    message(FATAL_ERROR "GARDEN_NATIVE_TESTS requires a Linux GCC/Clang desktop build with BUILD_TESTING and USE_EXTERNAL_GLFW=ON")
+  endif()
+  get_target_property(desktop_sources gravity-garden SOURCES)
+  add_executable(atelier_native_tests tests/atelier_native.cpp ${desktop_sources})
+  target_include_directories(atelier_native_tests PRIVATE "${generated}")
+  target_link_libraries(atelier_native_tests PRIVATE garden_core raylib)
+  foreach(symbol glfwInit WindowShouldClose IsWindowFocused GetFrameTime IsKeyPressed
+                 GetCharPressed GetMousePosition IsMouseButtonPressed DrawTextEx EndDrawing)
+    target_link_options(atelier_native_tests PRIVATE "LINKER:--wrap=${symbol}")
+  endforeach()
+  add_test(NAME garden_atelier_native COMMAND atelier_native_tests)
+  set_tests_properties(garden_atelier_native PROPERTIES TIMEOUT 90)
+endif()
