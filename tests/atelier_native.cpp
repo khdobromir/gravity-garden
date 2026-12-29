@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <format>
 #include <functional>
 #include <numbers>
 #include <set>
@@ -28,6 +29,69 @@ fs::path scratch, lastExport;
 std::vector<std::string> labels;
 World original;
 std::string scenario="atelier";
+struct TextBox { std::string text; Rectangle rect; std::size_t order; };
+struct Outline { Rectangle rect; std::size_t order; };
+std::vector<TextBox> drawnText;
+std::vector<Outline> outlined;
+std::size_t drawOrder{}, rasterMatches{}, rasterDraws{};
+std::optional<Camera2D> textCamera;
+std::set<std::string> typographyWarnings;
+bool typography() {return scenario=="type" || scenario=="type-baseline";}
+Rectangle displayRect(Rectangle r) {
+    if(!textCamera)return r;
+    const auto a=GetWorldToScreen2D({r.x,r.y},*textCamera);
+    const auto b=GetWorldToScreen2D({r.x+r.width,r.y+r.height},*textCamera);
+    return {a.x,a.y,b.x-a.x,b.y-a.y};
+}
+bool encloses(Rectangle outer,Rectangle inner,float allowance=0) {
+    return inner.x>=outer.x-allowance && inner.y>=outer.y-allowance &&
+        inner.x+inner.width<=outer.x+outer.width+allowance &&
+        inner.y+inner.height<=outer.y+outer.height+allowance;
+}
+void typographyLayout() {
+    // Measured text extents, not a fragile golden screenshot. Track actual
+    // mode-2D transforms, panel outlines, and small interactive controls.
+    // Text layers obscured intentionally by modals belong to distinct panels.
+    const float ui=std::clamp(std::min(GetScreenWidth()/1280.f,GetScreenHeight()/800.f),1.f,1.35f);
+    const Rectangle screen{0,0,static_cast<float>(GetScreenWidth()),static_cast<float>(GetScreenHeight())};
+    const auto warn=[&](const std::string& message){
+        const auto qualified=std::format("{}x{}: {}",GetScreenWidth(),GetScreenHeight(),message);
+        if(typographyWarnings.insert(qualified).second)std::fprintf(stderr,"Typography: %s\n",qualified.c_str());
+    };
+    std::vector<std::size_t> panelIds(drawnText.size());
+    for(std::size_t i=0;i<drawnText.size();++i) {
+        const auto& t=drawnText[i];const auto b=t.rect;
+        if(!encloses(screen,b,1.5f*ui))warn("outside screen: "+t.text);
+        const Rectangle start{b.x,b.y,1,1};
+        const Rectangle middle{b.x+b.width*.5f,b.y+b.height*.5f,1,1};
+        const Outline* control=nullptr;float closest=1e9f;
+        for(const auto& outline:outlined) {
+            if(outline.order>=t.order)continue;
+            const auto r=outline.rect;
+            if(r.width>200*ui && r.height>100*ui && encloses(r,start,0.5f))
+                panelIds[i]=outline.order;
+            if(r.height>=44*ui || r.width<12*ui || !encloses(r,middle)) continue;
+            const auto cy=std::abs(r.y+r.height*.5f-b.y-b.height*.5f);
+            const auto cx=std::abs(r.x+r.width*.5f-b.x-b.width*.5f);
+            // Match centered captions to preceding button outlines. A loose
+            // horizontal tolerance catches text that overflows a centered box.
+            if(cy<=4*ui && cx<=5*ui && cx+cy<closest) {closest=cx+cy;control=&outline;}
+        }
+        if(control && !encloses(control->rect,b,1.5f*ui))warn("outside control: "+t.text);
+        if(panelIds[i]) {
+            auto panel=std::ranges::find(outlined,panelIds[i],&Outline::order);
+            if(panel!=outlined.end()&&!encloses(panel->rect,b,1.5f*ui))warn("outside panel: "+t.text);
+        }
+    }
+    for(std::size_t i=0;i<drawnText.size();++i)for(std::size_t j=i+1;j<drawnText.size();++j) {
+        if(panelIds[i]!=panelIds[j])continue;
+        const auto& a=drawnText[i];const auto& b=drawnText[j];
+        const float overlapX=std::min(a.rect.x+a.rect.width,b.rect.x+b.rect.width)-std::max(a.rect.x,b.rect.x);
+        const float overlapY=std::min(a.rect.y+a.rect.height,b.rect.y+b.rect.height)-std::max(a.rect.y,b.rect.y);
+        if(overlapX>3*ui && overlapY>3*ui && !a.text.empty() && !b.text.empty())
+            warn("overlapping labels: "+a.text+" | "+b.text);
+    }
+}
 std::vector<unsigned char> lastPng, withTrail, art;
 std::set<fs::path> exports;
 unsigned exportsRead{};
@@ -416,6 +480,72 @@ void prepareLayers() {
     });
 }
 
+void captureUi(std::string name) {
+    auto img=LoadImageFromScreen();
+    const auto p=scratch/"type.png";
+    expect(img.width==GetRenderWidth()&&img.height==GetRenderHeight()&&ExportImage(img,p.c_str()),"capture real typography frame");
+    UnloadImage(img);deliver(p,name.c_str());
+}
+void prepareTypography() {
+    // The same paused, integrated world and archive fixture are used for both
+    // generations of type. Different palettes and frames provide a legible
+    // canvas behind the controls while stressing actual layer rows.
+    GardenRecord fixture;
+    fixture.world=specimen(2);
+    fixture.world.setExposure(true);
+    fixture.paused=true;fixture.study=2;fixture.originalStudy=2;
+    fixture.selected=1;fixture.palette=2;
+    fixture.zoom=.98;
+    for(int plate=0;plate<4;++plate) {
+        auto body=specimen(plate%2?0:1);
+        body.setExposure(true);
+        if(plate==1 || plate==3) {
+            expect(body.setReference(Reference::following,0),"fixture follows authored body");
+            for(int i=0;i<4300;++i)expect(body.step(),"integrate moving-frame ink");
+        }
+        auto layer=captureLayer(body,plate);
+        expect(layer.has_value(),"fixture layer has visible paths");
+        layer->opacity=plate%2?.42:.20;
+        fixture.layers.push_back(std::move(*layer));
+    }
+    auto edit=fixture.world.bodies()[1];
+    edit.style.customRgb=rose; edit.style.width=1.5;edit.style.brightness=1.25;edit.style.opacity=.8;
+    expect(fixture.world.edit(1,edit),"fixture inspector values");
+    expect(saveGarden(archiveDirectory(),"Asterism of four illuminated engravings",fixture).has_value(),"write shared typography fixture");
+    // All three sizes exercise the actual controls and views, not a separate
+    // shell renderer. The last size invokes the app's clamped 1.35 UI scale.
+    for(const auto [w,h]:std::array<std::pair<int,int>,3>{{{860,600},{1280,800},{1920,1080}}}) {
+        const auto size=std::format("{}x{}",w,h);
+        key(0,[=]{
+            if(IsWindowMaximized())RestoreWindow();
+            SetWindowSize(w,h);glfwMakeContextCurrent(glfwGetCurrentContext());
+        });key(0,[=]{expect(GetRenderWidth()==w && GetRenderHeight()==h,"requested native drawable resolution");});
+        loadRow(0);
+        key(0,[=]{
+            expect(labeled("Body inspector"),"selected-body inspector shown");
+            if(w==1280)captureUi("type-inspector-"+size+".png");
+        });
+        inspect(Control::hex);type("ABCDEF");key(KEY_ESCAPE);
+        key(KEY_H,[]{expect(labeled("FIELD GUIDE"),"free garden field guide shown");});
+        key(KEY_H);
+        key(KEY_Z,[=]{
+            expect(labeled("ACTIVE DRAWING"),"layer stack visible");
+            if(w==1920)captureUi("type-layers-"+size+".png");
+        });
+        artExport([=]{deliver(lastExport,("art-"+size+".png").c_str());});
+        key(KEY_B,[]{expect(labeled("Change drawing frame?"),"frame modal shown");});key(KEY_ESCAPE);
+        key(KEY_Z);
+        key(KEY_O,[]{expect(labeled("Garden archive"),"archive shown");});
+        type(std::string(40,'W'));key(0);key(KEY_ESCAPE);
+        key(KEY_J,[]{expect(labeled("Constellations"),"challenge catalog shown");});
+        key(KEY_ONE);
+        key(KEY_H,[]{expect(labeled("CONSTELLATION GUIDE"),"challenge guide shown");});key(KEY_H);
+        key(KEY_J);click([]{for(int y=4;y<GetScreenHeight();y+=8)for(int x=4;x<GetScreenWidth();x+=8) {
+            Vector2 p{static_cast<float>(x),static_cast<float>(y)};if(catalogHit(p,true)==-3)return p;
+        }expect(false,"return to fixture missing");return Vector2{};});
+    }
+}
+
 void prepareStress() {
     GardenRecord record;
     record.world.setExposure(true);
@@ -450,7 +580,8 @@ extern "C" int __wrap_glfwInit() {
         expect(mkdtemp(path.data())!=nullptr,"make isolated archive");scratch=path;
         expect(setenv("XDG_DATA_HOME",path.c_str(),1)==0,"use isolated archive");
         if(const auto* chosen=std::getenv("GARDEN_NATIVE_SCENARIO"))scenario=chosen;
-        if(scenario=="layers")prepareLayers();
+        if(typography())prepareTypography();
+        else if(scenario=="layers")prepareLayers();
         else if(scenario=="stress")prepareStress();
         else prepareAtelier();
         std::atexit([]{
@@ -479,13 +610,42 @@ extern "C" Vector2 __wrap_GetMousePosition() {
 extern "C" bool __wrap_IsMouseButtonPressed(int b){return b==0 && tick<frames.size() && bool(frames[tick].mouse);}
 extern "C" void __real_DrawTextEx(Font,const char*,Vector2,float,float,Color);
 extern "C" void __wrap_DrawTextEx(Font f,const char* s,Vector2 p,float h,float t,Color c) {
-    labels.emplace_back(s);__real_DrawTextEx(f,s,p,h,t,c);
+    labels.emplace_back(s);
+    if(typography()) {
+        const auto size=MeasureTextEx(f,s,h,t);
+        drawnText.push_back({s,displayRect({p.x,p.y,size.x,size.y}),++drawOrder});
+        if(*s) {
+            const float scale=textCamera?textCamera->zoom:1.f;
+            const float native=h*scale;
+            ++rasterDraws;
+            if(f.baseSize==std::lround(native) && std::abs(native-std::round(native))<.01f
+                && f.texture.id!=GetFontDefault().texture.id)++rasterMatches;
+            const auto aligned=[](float x){return std::abs(x-std::round(x))<.01f;};
+            if(scenario=="type")expect(aligned(p.x*scale)&&aligned(p.y*scale),"native text origin snaps to actual pixel grid");
+        }
+    }
+    __real_DrawTextEx(f,s,p,h,t,c);
+}
+extern "C" void __real_BeginMode2D(Camera2D);
+extern "C" void __wrap_BeginMode2D(Camera2D camera) {
+    if(typography())textCamera=camera;
+    __real_BeginMode2D(camera);
+}
+extern "C" void __real_EndMode2D();
+extern "C" void __wrap_EndMode2D() {
+    textCamera.reset();__real_EndMode2D();
+}
+extern "C" void __real_DrawRectangleLinesEx(Rectangle,float,Color);
+extern "C" void __wrap_DrawRectangleLinesEx(Rectangle rect,float width,Color color) {
+    if(typography())outlined.push_back({displayRect(rect),++drawOrder});
+    __real_DrawRectangleLinesEx(rect,width,color);
 }
 extern "C" void __real_EndDrawing();
 extern "C" void __wrap_EndDrawing(){
     static auto previous=std::chrono::steady_clock::now();
     __real_EndDrawing();
     if(tick>=frames.size())return;
+    if(typography())typographyLayout();
     if(frames[tick].after) frames[tick].after();
     if(scenario=="stress" && tick>=5) {
         const auto now=std::chrono::steady_clock::now();
@@ -493,8 +653,16 @@ extern "C" void __wrap_EndDrawing(){
             std::chrono::duration<double,std::milli>(now-previous).count());
     }
     previous=std::chrono::steady_clock::now();
-    ++tick;character=0;labels.clear();
+    ++tick;character=0;labels.clear();drawnText.clear();outlined.clear();drawOrder=0;
     if(tick==frames.size()) {
+        if(typography()) {
+            std::printf("Typography: %zu distinct measured layout warnings.\n",typographyWarnings.size());
+            std::printf("Typography: %zu/%zu text draws use native-size glyph atlases.\n",rasterMatches,rasterDraws);
+            if(scenario=="type") {
+                expect(typographyWarnings.empty(),"some measured text bounds overlap or exceed controls");
+                expect(rasterDraws>0 && rasterMatches==rasterDraws,"each actual text draw uses a native-size, non-fallback glyph atlas");
+            }
+        }
         std::printf("%s: %zu native frames, %u clean PNGs, all assertions passed.\n",scenario.c_str(),tick,exportsRead);
         fs::remove_all(scratch); // only our mkdtemp test directory
     }
