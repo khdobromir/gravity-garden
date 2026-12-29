@@ -1,6 +1,6 @@
 # Gravity Garden
 
-A small, native orbital drawing instrument. Plant masses, give them a velocity, then let gravity draw on an almost-black canvas. No accounts, online services or audio. The Garden version opens with **Corolla**, five pastel ellipses whose common focus is a moving, massive star. The trails visible at launch are integrated trajectories, not a background image.
+A small, native orbital drawing instrument. Plant masses, give them a velocity, then let gravity draw on an almost-black canvas. No accounts, online services or audio. The free garden opens with **Corolla**, five pastel ellipses whose common focus is a moving, massive star. The trails visible at launch are integrated trajectories, not a background image.
 
 ![Corolla, the first study (original Living Canvas rendering)](docs/corolla.png)
 
@@ -49,6 +49,7 @@ The game opens in a monitor-sized, resizable window and asks the window manager 
 | L / exposure button | Switch between fading and long exposure (finite retention, not permanent storage). |
 | C / Clear ink | Clear the drawing while keeping all bodies and velocities. |
 | N | Start a blank, paused plate; U can restore the previous arrangement. |
+| J / Constellations | Open the six authored challenge plates; your free garden is held separately while playing. |
 | H / Tab / F11 / Q | Field guide / hide or restore the UI / toggle borderless / quit. |
 
 ## Frame and exposure studies
@@ -56,6 +57,21 @@ The game opens in a monitor-sized, resizable window and asks the window manager 
 The inertial frame draws where bodies actually travelled in the simulation's stationary coordinates. Mass center draws each sample relative to the center of mass **at the time of that sample**. Follow draws relative to a chosen moving body. Switching frames clears obsolete ink rather than shifting historical curves as if the origin were stationary. Removing the followed body returns to inertial coordinates; editing a frame's origin discontinuously also starts fresh ink. Preset loads restore the inertial frame; the palette and exposure choice remain. Rewind/undo work on body state, not the previous ink or follow target.
 
 Try **Epicycle** (5), select the main orbiting planet, and press G to see the moon relative to it. Try **Saturnalia** (4) with the Pelagic palette and long exposure. Four independent palettes recolor the existing geometry; they do not change dynamics or trace history.
+
+## Constellations collection
+
+Press **J** (or the Constellations button) to browse six authored orbital problems. Click a plate, or navigate with Up/Down and Enter; you may attempt any plate. Before launch, drag only the body marked **LAUNCH** to set its starting velocity. All masses, positions and other velocities are fixed. The dotted predictive path helps you tune the launch. Press Space to start/pause; as soon as the plate starts, velocities are locked. R restores that plate's authored initial conditions. F fits and pauses. The usual camera, palette and exposure controls do not affect the objective. Open the collection and choose **Free garden** to restore your suspended sandbox, including its body states, traces and camera.
+
+| Plate | Objective |
+| --- | --- |
+| First orbit | One full bounded revolution around a star. Learn tangential launches. |
+| Double crown | One bounded orbit around a moving binary pair. |
+| Resonance | The inner planet finishes two revolutions at roughly twice the outer orbit frequency (ratio 1.90–2.10). |
+| Comet passage | Pass through three circles in order in the star's moving reference frame. |
+| Syzygy | Two distinct same-ray planetary alignments, separated by a genuine departure from alignment. This is a planar geometric analogue, not a model of real occultation, observer position, radii or inclinations. |
+| Rosette | Close a three-lobed relative curve around a moving guide by counterrotating near a 2:1 ratio while remaining within the orbital bands. |
+
+Progress is evaluated after every fixed physics tick, not once per rendered frame. Each plate has a finite simulated-time horizon and explicit geometric constraints; a finished plate demonstrates that specific finite interval, not indefinite astronomical stability. Pausing and thinking consume no simulated time, and retries are unlimited. Completion marks remain during the session; no points, penalty, or locked plates.
 
 ## Physical and visual rules
 
@@ -69,7 +85,7 @@ Try **Epicycle** (5), select the main orbiting planet, and press G to see the mo
 
 ## Checks and boundaries
 
-The core test checks six-period orbit closure and relative energy drift, unequal-mass momentum balance, equivalent steps at 30/60 frame partitions, overlapping/near-colliding bodies, invalid input, body/trace caps, historical reference-frame samples and frame removal, exposure capacity transitions, and predicted trajectories against the actual integrator. Six-orbit relative energy drift in the verified test was approximately 3.75e-13. Both new studies were also advanced for a further 60 simulated seconds without numerical failure; this is not a proof of long-term stability.
+The core tests check six-period orbit closure and relative energy drift, unequal-mass momentum balance, equivalent steps at 30/60 frame partitions, overlapping/near-colliding bodies, invalid input, body/trace caps, historical reference-frame samples and frame removal, exposure capacity transitions, and predicted trajectories against the actual integrator. Six-orbit relative energy drift in the verified test was approximately 3.75e-13. Both new studies were also advanced for a further 60 simulated seconds without numerical failure; this is not a proof of long-term stability. The constellation regression suite integrates each of the six authored solutions (including near-angle perturbations), rejects zero/escape launches and invalid starting edits, tests gate order and alignment hysteresis, and confirms that drawing-frame changes do not change completion ticks.
 
 The desktop client and core tests were built in Release on Debian 13 x86-64. The screenshot above is a real 1280×800 frame drawn by the game with Mesa llvmpipe, **not a mockup or a benchmark**. For an optional offscreen smoke test on Linux, install a system GLFW 3.4 with its Null backend and the OSMesa runtime (Debian: `libglfw3-dev libosmesa6`):
 
@@ -79,7 +95,7 @@ cmake --build build-offscreen --parallel 2
 ./build-offscreen/gravity-garden --render-check corolla.png
 ```
 
-The embedded raylib GLFW backend does not provide this offscreen mode; it is for the regular desktop build. During development, a linker-instrumented run of the real client exercised a massive star's intentional launch out of view, F fit-and-pause, R checkpoint, Shift-R original study, palette switching, predictive preview, follow-target deletion, ink clearing, undo, guide, hidden UI and actual resize to 860×600. In GLFW Null mode, F11 switched the drawable to 1920×1080 and back to 860×600. An interactive X11/Wayland session, physical mouse, Windows, fractional compositor scaling and performance on the owner's laptop were **not** verified. There is no save/load, puzzle campaign, image export from the UI, sound or production release package yet. See [DESIGN.md](DESIGN.md) for scope.
+The embedded raylib GLFW backend does not provide this offscreen mode; it is for the regular desktop build. During development, a linker-instrumented run of the real client exercised a massive star's intentional launch out of view, F fit-and-pause, R checkpoint, Shift-R original study, palette switching, predictive preview, follow-target deletion, ink clearing, undo, guide, hidden UI and actual resize to 860×600. In GLFW Null mode, F11 switched the drawable to 1920×1080 and back to 860×600. An interactive X11/Wayland session, physical mouse, Windows, fractional compositor scaling and performance on the owner's laptop were **not** verified. In a separate linker-instrumented native flow, an incorrect launch failed and retried, all six plates were solved by dragging their marked launch bodies, forbidden edits were rejected, the collection recorded completions, and the original free garden was restored. There is no save/load, image export from the UI, sound or production release package yet. See [DESIGN.md](DESIGN.md) for scope.
 
 ## Typeface notes
 
