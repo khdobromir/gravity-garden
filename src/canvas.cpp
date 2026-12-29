@@ -976,7 +976,7 @@ void drawScoreHud(const ScoreHud& h) {
     std::snprintf(text,sizeof text,"%.2gx",h.rate);control(ui.tool(2),text,accent);
     control(ui.tool(3),"New [N]");
     control(ui.tool(4),"Rose Window",accent);control(ui.tool(5),"Binary",accent);control(ui.tool(6),"Silk Loom",accent);
-    control(ui.tool(7),"Archive [O]",accent);control(ui.tool(8),"Export [X]",accent);
+    control(ui.tool(7),"Archive [O]",accent);control(ui.tool(8),"Print size",accent);
 
     DrawRectangleRec(r,panel);DrawRectangleLinesEx(r,1,rule);
     if(h.draft) {
@@ -1020,8 +1020,8 @@ void drawScoreHud(const ScoreHud& h) {
             const bool selected=static_cast<int>(index)==h.selected;
             if(selected)DrawRectangleRec(row,{27,39,45,245});
             DrawRectangleLinesEx(row,1,selected?accent:rule);
-            if(targetsBody(e))std::snprintf(text,sizeof text,"%06.2f s   %s #%u",e.tick*dt,eventName(e.kind),e.body);
-            else std::snprintf(text,sizeof text,"%06.2f s   %s",e.tick*dt,eventName(e.kind));
+            if(targetsBody(e))std::snprintf(text,sizeof text,"%07.3f s   %s #%u",e.tick*dt,eventName(e.kind),e.body);
+            else std::snprintf(text,sizeof text,"%07.3f s   %s",e.tick*dt,eventName(e.kind));
             clippedLabel(text,row.x+8,row.y+3,row.width-16,16,paper);
             clippedLabel(eventResultText(result),row.x+8,row.y+20,row.width-16,14,
                          eventIssue(result)?warning:result==EventResult::applied?accent:dim);
@@ -1046,7 +1046,7 @@ void drawScoreHud(const ScoreHud& h) {
     label("Length",ui.length(-1).x-48,t.y+7,15,middle,0.f);
     instrumentKey(ui.length(-1),"-",middle);instrumentKey(ui.length(1),"+",middle);
     const bool input=h.inputField==SF::duration;
-    std::snprintf(text,sizeof text,"%.2f s",h.score.duration*dt);
+    std::snprintf(text,sizeof text,"%.3f s",h.score.duration*dt);
     scoreValue(ui.length(0),input?std::string(h.input):text,input,accent,15);
 
     const auto track=ui.track();
@@ -1069,7 +1069,8 @@ void drawScoreHud(const ScoreHud& h) {
     for(int i=0;i<=divisions;++i) {
         const float px=track.x+track.width*i/divisions;
         DrawLineEx({px,track.y+track.height},{px,track.y+track.height+4},1,middle);
-        std::snprintf(text,sizeof text,"%.1fs",h.score.duration*dt*i/divisions);
+        const int precision=h.score.duration<240?3:h.score.duration<2400?2:1;
+        std::snprintf(text,sizeof text,"%.*fs",precision,h.score.duration*dt*i/divisions);
         const float tw=textWidth(text,14,0.f);
         label(text,std::clamp(px-tw*.5f,t.x,t.x+t.width-tw),track.y+track.height+6,14,middle,0.f);
     }

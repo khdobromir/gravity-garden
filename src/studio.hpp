@@ -42,7 +42,7 @@ class ScoreStudio {
     int selected_=-1,rate_=2;
     std::size_t first_{};
     std::optional<ScoreField> inputField_;
-    std::string input_,message_;
+    std::string input_,message_,practice_;
     bool archiveOpen_{};
     std::vector<std::string> names_;
     int archiveSelected_=-1,archiveFirst_{};

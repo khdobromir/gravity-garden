@@ -149,7 +149,7 @@ bool ScoreStudio::load(const GardenRecord& record) {
     score_=std::move(next);player_=std::move(replay);clock_.reset();
     draft_.reset();inputField_.reset();selected_=-1;first_=0;
     undo_.reset();view_={record.center,record.zoom};rate_=record.rate;
-    playing_=false;archiveOpen_=false;artOnly_=false; // Loading is an explicit preview.
+    playing_=false;archiveOpen_=false;artOnly_=false;practice_.clear(); // Loading is an explicit preview.
     say("Score restored at saved playhead");return true;
 }
 void ScoreStudio::seek(Tick tick) {
@@ -354,13 +354,13 @@ void ScoreStudio::fieldInput() {
 void ScoreStudio::newScore() {
     if(draft_){say("Apply or cancel the draft first");return;}
     Score next;next.initial=source_;next.palette=sourcePalette_;
-    if(replace(std::move(next),0,true)){view_=sourceView_;say("New score from the suspended garden. Add an event.");}
+    if(replace(std::move(next),0,true)){view_=sourceView_;practice_.clear();say("New score from the suspended garden. Add an event.");}
 }
 void ScoreStudio::loadDemo(int index) {
     if(draft_){say("Apply or cancel the draft first");return;}
     if(index<0||index>=static_cast<int>(scoreDemoCount))return;
     if(replace(demoScore(static_cast<std::size_t>(index)),0,true)){
-        view_={};say(scoreDemos[index].practice);
+        view_={};practice_=scoreDemos[index].practice;say(practice_);
     }
 }
 void ScoreStudio::refreshArchive() {
@@ -521,7 +521,7 @@ bool ScoreStudio::frame(Soundscape& sound) {
         else if(IsKeyPressed(KEY_DELETE)&&!draft_)deleteEvent();
         else if(IsKeyPressed(KEY_U)&&undo_&&!draft_) {
             auto previous=std::move(*undo_);undo_.reset();
-            if(replace(std::move(previous),player_.tick(),false))say("Last schedule edit undone");
+            if(replace(std::move(previous),player_.tick(),false)){practice_.clear();say("Last schedule edit undone");}
         } else if(IsKeyPressed(KEY_ENTER)&&draft_)applyDraft();
         else if(IsKeyPressed(KEY_F))fit();
         else if(IsKeyPressed(KEY_EQUAL)||IsKeyPressed(KEY_KP_ADD))rate_=std::min(4,rate_+1);
@@ -531,7 +531,8 @@ bool ScoreStudio::frame(Soundscape& sound) {
     if(playing_&&!archiveOpen_&&!print_.open()&&!draft_&&!inputField_) {
         if(!player_.advance(static_cast<Tick>(clock_.consume(GetFrameTime(),speeds_[rate_])))) {
             playing_=false;say("Numerical limit. Edit an earlier event or restart");
-        } else if(player_.finished()){playing_=false;say("Score complete. Scrub or restart to review.");}
+        } else if(player_.finished()){playing_=false;say(practice_.empty()?
+            "Score complete. Scrub or restart to review.":"Complete. "+practice_);}
     }
     SetMouseCursor(inputField_||print_.editing()?MOUSE_CURSOR_IBEAM:
         hit.control!=ScoreControl::none?MOUSE_CURSOR_POINTING_HAND:MOUSE_CURSOR_DEFAULT);
