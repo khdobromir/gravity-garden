@@ -1,6 +1,9 @@
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
 #include "canvas.hpp"
+#include "archive.hpp"
+#include "export.hpp"
+#include "sound.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -42,6 +45,12 @@ class App {
     int challengeIndex=-1, catalogFocus=0;
     bool catalog=false;
     std::array<bool,challenges.size()> completed{};
+    Soundscape sound;
+    bool archiveOpen=false,exportPending=false;
+    const std::filesystem::path archiveRoot=archiveDirectory();
+    std::vector<std::string> archiveNames;
+    std::string archiveName,archiveMessage;
+    int archiveSelected=-1,archiveFirst=0;
     std::vector<Vec> preview;
     std::optional<Vec> previewVelocity;
     double previewAt=0;
@@ -184,6 +193,92 @@ class App {
         }
         changeMass();
     }
+    static std::string pathText(const std::filesystem::path& path) {
+        const auto utf8=path.u8string();
+        return {reinterpret_cast<const char*>(utf8.data()),utf8.size()};
+    }
+    void toggleSound() {
+        const bool was=sound.enabled();
+        const bool enabled=sound.toggle();
+        const char* text=enabled?"Quiet sounds enabled":was?"Sound disabled":"Audio unavailable . staying silent";
+        if(archiveOpen)archiveMessage=text;else say(text);
+        if(enabled)sound.tap();
+    }
+    void refreshArchive() {
+        auto list=listGardens(archiveRoot);
+        if(!list) {
+            archiveNames.clear();archiveSelected=-1;archiveFirst=0;archiveMessage=list.error();return;
+        }
+        archiveNames=std::move(*list);
+        archiveSelected=archiveNames.empty()?-1:std::clamp(archiveSelected,0,static_cast<int>(archiveNames.size())-1);
+        archiveFirst=std::clamp(archiveFirst,0,std::max(0,static_cast<int>(archiveNames.size())-5));
+    }
+    void openArchive() {
+        if(inChallenge()) {say("Return to the free garden to save named plates");return;}
+        archiveOpen=true;help=false;hud=true;cancelDrag();clock.reset();
+        archiveName.clear();archiveMessage.clear();archiveFirst=0;archiveSelected=-1;
+        refreshArchive();
+    }
+    void saveArchive() {
+        GardenRecord record{scene,baseline,camera.center,camera.zoom,study,originalStudy,selected,rate,palette,
+                            plantMass,nextInk,paused};
+        auto saved=saveGarden(archiveRoot,archiveName,record);
+        if(!saved) {archiveMessage=saved.error();std::fprintf(stderr,"Save failed: %s\n",archiveMessage.c_str());return;}
+        archiveMessage="Saved: "+archiveName;refreshArchive();
+        const auto it=std::ranges::find(archiveNames,archiveName);
+        if(it!=archiveNames.end()) {
+            archiveSelected=static_cast<int>(it-archiveNames.begin());
+            archiveFirst=std::clamp(archiveSelected-2,0,std::max(0,static_cast<int>(archiveNames.size())-5));
+        }
+        std::printf("Saved garden: %s\n",pathText(*saved).c_str());sound.tap();
+    }
+    void loadArchive() {
+        if(archiveSelected<0||archiveSelected>=static_cast<int>(archiveNames.size())) {
+            archiveMessage="Select a saved garden first";return;
+        }
+        auto loaded=loadGarden(archiveRoot,archiveNames[archiveSelected]);
+        if(!loaded) {archiveMessage=loaded.error();std::fprintf(stderr,"Load failed: %s\n",archiveMessage.c_str());return;}
+        const auto& r=*loaded;
+        scene=std::move(loaded->world);baseline=std::move(loaded->baseline);
+        camera={r.center,r.zoom};study=r.study;originalStudy=r.originalStudy;selected=r.selected;
+        rate=r.rate;palette=r.palette;plantMass=r.plantMass;nextInk=r.nextInk;paused=r.paused;
+        undo.reset();archiveOpen=false;help=false;cancelDrag();clock.reset();
+        say(("Loaded: "+archiveNames[archiveSelected]).c_str());sound.tap();
+    }
+    void archiveInput(Vector2 mouse,bool click) {
+        while(int code=GetCharPressed()) {
+            if(archiveName.size()>=40)continue;
+            if((code>='A'&&code<='Z')||(code>='a'&&code<='z')||(code>='0'&&code<='9')||
+               code==' '||code=='_'||code=='-') archiveName.push_back(static_cast<char>(code));
+        }
+        if(IsKeyPressed(KEY_BACKSPACE)&&!archiveName.empty())archiveName.pop_back();
+        auto action=click?archiveHit(mouse):ArchiveAction::none;
+        if(action==ArchiveAction::none&&IsKeyPressed(KEY_ENTER)&&!archiveName.empty())action=ArchiveAction::save;
+        if(action==ArchiveAction::save) saveArchive();
+        else if(action==ArchiveAction::load)loadArchive();
+        else if(action==ArchiveAction::exportImage)exportPending=true;
+        else if(action==ArchiveAction::sound)toggleSound();
+        else if(action==ArchiveAction::close) {archiveOpen=false;clock.reset();}
+        else if(action==ArchiveAction::previousPage)archiveFirst-=5;
+        else if(action==ArchiveAction::nextPage)archiveFirst+=5;
+        if(GetMouseWheelMove()>0) --archiveFirst;
+        if(GetMouseWheelMove()<0) ++archiveFirst;
+        archiveFirst=std::clamp(archiveFirst,0,std::max(0,static_cast<int>(archiveNames.size())-5));
+        if(click&&action==ArchiveAction::none) {
+            const int row=archiveRowHit(mouse);
+            if(row>=0&&archiveFirst+row<static_cast<int>(archiveNames.size()))archiveSelected=archiveFirst+row;
+        }
+    }
+    void exportCanvas() {
+        exportPending=false;
+        if(archiveRoot.empty()) {if(archiveOpen)archiveMessage="No export directory";else say("No export directory");return;}
+        auto result=exportDrawing(archiveRoot/"exports");
+        const auto message=result?"PNG saved: "+result->filename().string():result.error();
+        if(result) {
+            std::printf("Exported PNG: %s\n",pathText(*result).c_str());sound.tap();
+        } else std::fprintf(stderr,"PNG export failed: %s\n",message.c_str());
+        if(archiveOpen)archiveMessage=message;else say(message.c_str());
+    }
     Snapshot snapshot() const { return {scene.bodies().begin(),scene.bodies().end()}; }
     void restore(const Snapshot& snapshot) {
         scene.clear();
@@ -309,7 +404,7 @@ class App {
 public:
     bool frame() {
         const Vector2 mouse=GetMousePosition();
-        if(IsKeyPressed(KEY_Q)) return false;
+        if(IsKeyPressed(KEY_Q)&&!archiveOpen) return false;
         if(IsKeyPressed(KEY_F11)) {
             cancelDrag();
             if(IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE)) {
@@ -322,10 +417,11 @@ public:
             }
         }
         if(IsWindowResized()) cancelDrag();
-        if(IsKeyPressed(KEY_TAB)&&!catalog) {hud=!hud; help=false;}
-        if(IsKeyPressed(KEY_H)&&!catalog) {hud=true; help=!help;}
+        if(IsKeyPressed(KEY_TAB)&&!catalog&&!archiveOpen) {hud=!hud; help=false;}
+        if(IsKeyPressed(KEY_H)&&!catalog&&!archiveOpen) {hud=true; help=!help;}
         if(IsKeyPressed(KEY_ESCAPE)) {
-            if(catalog) {catalog=false;clock.reset();}
+            if(archiveOpen){archiveOpen=false;clock.reset();}
+            else if(catalog) {catalog=false;clock.reset();}
             else if(drag!=Gesture::none) cancelDrag();
             else if(help) help=false;
             else selected=-1;
@@ -333,11 +429,19 @@ public:
         if(!IsWindowFocused() && drag!=Gesture::none) cancelDrag();
         auto button=hud?(inChallenge()?challengeHudHit(mouse):hudHit(mouse)):Action::none;
         const bool click=IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
-        const bool toggled=IsKeyPressed(KEY_J)||(click&&button==Action::catalog&&!catalog);
+        const bool openedArchive=!archiveOpen&&!catalog&&(IsKeyPressed(KEY_O)||(click&&button==Action::archive));
+        if(openedArchive)openArchive();
+        const bool toggled=!archiveOpen&&!openedArchive&&(IsKeyPressed(KEY_J)||(click&&button==Action::catalog&&!catalog));
         if(toggled)showCatalog();
-        if(catalog) {
+        if(!archiveOpen&&!catalog&&!openedArchive&&!toggled&&drag==Gesture::none) {
+            if(IsKeyPressed(KEY_S))toggleSound();
+            if(IsKeyPressed(KEY_X))exportPending=true;
+        }
+        if(archiveOpen) {
+            if(!openedArchive)archiveInput(mouse,click);
+        } else if(catalog) {
             if(!toggled)catalogInput(mouse,click);
-        } else if(!toggled&&drag==Gesture::none) {
+        } else if(!openedArchive&&!toggled&&drag==Gesture::none) {
             if(inChallenge())challengeInput(button,click);
             else freeInput(button,click);
             if(!catalog&&!overOverlay(mouse)) {
@@ -364,7 +468,7 @@ public:
             const auto end=world(mouse); auto before=snapshot();
             if(drag==Gesture::plant) {
                 if(scene.add(hypothetical(mouse))) {
-                    nextInk=nextInk%5+1; edited(std::move(before));say("Body planted");
+                    nextInk=nextInk%5+1; edited(std::move(before));say("Body planted");sound.tap();
                 }
             } else if((moved(mouse) || drag==Gesture::velocity) && selected>=0) {
                 auto b=scene.bodies()[selected];
@@ -376,7 +480,7 @@ public:
             }
             cancelDrag();
         }
-        if(!catalog&&!paused&&drag==Gesture::none&&(!inChallenge()||running())) {
+        if(!archiveOpen&&!catalog&&!paused&&drag==Gesture::none&&(!inChallenge()||running())) {
             const int steps=clock.consume(GetFrameTime(),speeds[rate]);
             for(int i=0;i<steps;++i) {
                 if(!scene.step()) {
@@ -388,7 +492,7 @@ public:
                     challengeTracker->update(scene);
                     if(!running()) {
                         paused=true;clock.reset();selected=-1;
-                        if(solved()) {completed[challengeIndex]=true;say("A new constellation . plate completed");}
+                        if(solved()) {completed[challengeIndex]=true;say("A new constellation . plate completed");sound.complete();}
                         else say("Try another launch . Retry when ready");
                         break;
                     }
@@ -398,7 +502,8 @@ public:
         SetMouseCursor(button!=Action::none?MOUSE_CURSOR_POINTING_HAND:MOUSE_CURSOR_DEFAULT);
         BeginDrawing();
         ClearBackground(field(palette));
-        drawGarden(scene,camera,hud?selected:-1,palette);
+        drawGarden(scene,camera,hud&&!exportPending?selected:-1,palette);
+        if(exportPending)exportCanvas(); // Before every marker, selection, arrow, HUD or modal.
         if(hud&&inChallenge())drawChallengeMarks(scene,camera,challenges[challengeIndex],
             challengeTracker->gateIndex(),ready()&&drag==Gesture::none,palette);
         if(drag!=Gesture::none) {
@@ -432,6 +537,12 @@ public:
                 GetTime()<noticeUntil?notice.c_str():""});
         }
         if(catalog)drawCatalog(catalogFocus,completed,inChallenge(),palette);
+        if(archiveOpen) {
+            const auto location=archiveRoot.empty()?std::string("Local data directory unavailable"):
+                "Local: "+pathText(archiveRoot)+"  /  PNGs: exports/";
+            drawArchive({archiveNames,archiveSelected,archiveFirst,archiveName.c_str(),
+                         location.c_str(),archiveMessage.c_str(),sound.enabled(),palette});
+        }
         EndDrawing();
         return true;
     }
@@ -481,15 +592,17 @@ int main(int argc, char** argv) {
     SetExitKey(KEY_NULL);
     SetTargetFPS(60);
     loadType();
-    App app;
     bool success=true;
-    if(renderCheck) {
-        for(int i=0;i<3;++i) app.frame();
-        Image frame=LoadImageFromScreen();
-        success=frame.data && frame.width==GetRenderWidth() && frame.height==GetRenderHeight()
-                && ExportImage(frame,argv[2]);
-        UnloadImage(frame);
-    } else while(!WindowShouldClose() && app.frame()) {}
+    {
+        App app;
+        if(renderCheck) {
+            for(int i=0;i<3;++i) app.frame();
+            Image frame=LoadImageFromScreen();
+            success=frame.data && frame.width==GetRenderWidth() && frame.height==GetRenderHeight()
+                    && ExportImage(frame,argv[2]);
+            UnloadImage(frame);
+        } else while(!WindowShouldClose() && app.frame()) {}
+    }
     unloadType();
     CloseWindow();
     return success?0:1;

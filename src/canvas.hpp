@@ -35,7 +35,7 @@ struct Hud {
     const char* message;
 };
 enum class Action { none, pause, speed, help, star, planet, fit, restore,
-                    palette, frame, exposure, next, erase, catalog, retry, advance };
+                    palette, frame, exposure, next, erase, catalog, retry, advance, archive };
 Action hudHit(Vector2 p);
 Rectangle guideRect();
 bool hudOccludes(Vector2 p, bool help);
@@ -56,5 +56,19 @@ void drawChallengeMarks(const World& world,const View& view,const Challenge& cha
                         std::size_t collected,bool ready,int palette);
 int catalogHit(Vector2 p,bool inChallenge); // -1 outside, -2 close, -3 leave
 void drawCatalog(int focus,std::span<const bool> completed,bool inChallenge,int palette);
+enum class ArchiveAction { none, save, load, exportImage, sound, close, previousPage, nextPage };
+struct ArchiveHud {
+    std::span<const std::string> names;
+    int selected, first;
+    const char* name;
+    const char* location;
+    const char* message;
+    bool sound;
+    int palette;
+};
+ArchiveAction archiveHit(Vector2 p);
+int archiveRowHit(Vector2 p); // index within the visible page, or -1
+void drawArchive(const ArchiveHud& hud);
+
 
 } // namespace gg
