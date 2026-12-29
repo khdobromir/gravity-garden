@@ -26,7 +26,15 @@ struct InkUndo {
     std::optional<Snapshot> previousCheckpoint;
     int previousStudy;
 };
-using Undo=std::variant<Snapshot,InkUndo>;
+// Layer order/visibility/opacity undo never touches motion. A freeze or
+// destructive frame switch also retains one bounded exact live checkpoint.
+struct LayerUndo {
+    FrozenLayers layers;
+    std::optional<World> world;
+    View camera;
+    int selected=-1;
+};
+using Undo=std::variant<Snapshot,InkUndo,LayerUndo>;
 
 std::optional<unsigned> parseHex(std::string_view text) {
     if(text.starts_with('#'))text.remove_prefix(1);
@@ -50,6 +58,9 @@ class App {
     Vector2 startPx{};
     std::optional<Snapshot> baseline;
     std::optional<Undo> undo;
+    FrozenLayers layers;
+    bool layersOpen=false;
+    std::optional<Reference> pendingFrame;
     bool inkView=false; // Transient presentation mode; never mutates the saved composition.
     std::optional<std::string> hexDraft;
     std::string notice;
@@ -63,6 +74,8 @@ class App {
         bool paused;
         std::optional<Snapshot> baseline;
         std::optional<Undo> undo;
+        FrozenLayers layers;
+        bool layersOpen;
     };
     std::optional<FreeGarden> freeGarden;
     std::optional<ChallengeTracker> challengeTracker;
@@ -98,12 +111,13 @@ class App {
         if(i<0||i>=static_cast<int>(challenges.size())) return;
         if(!inChallenge()) {
             freeGarden.emplace(FreeGarden{std::move(scene),camera,study,originalStudy,selected,rate,palette,
-                plantMass,nextInk,paused,std::move(baseline),std::move(undo)});
+                plantMass,nextInk,paused,std::move(baseline),std::move(undo),std::move(layers),layersOpen});
         }
         const bool longer=inChallenge()?scene.longExposure():freeGarden->world.longExposure();
         scene=challengeWorld(static_cast<std::size_t>(i));scene.setExposure(longer);
         challengeIndex=catalogFocus=i;challengeTracker.emplace(static_cast<std::size_t>(i));
         paused=true;selected=-1;rate=2;camera={};catalog=false;help=false;hud=true;
+        layers.clear();layersOpen=false;pendingFrame.reset();
         baseline.reset();undo.reset();cancelDrag();clock.reset();
         notice.clear();noticeUntil=0;
     }
@@ -114,6 +128,7 @@ class App {
         study=stored.study;originalStudy=stored.originalStudy;selected=stored.selected;rate=stored.rate;palette=stored.palette;
         plantMass=stored.plantMass;nextInk=stored.nextInk;paused=stored.paused;
         baseline=std::move(stored.baseline);undo=std::move(stored.undo);
+        layers=std::move(stored.layers);layersOpen=stored.layersOpen;
         challengeIndex=-1;challengeTracker.reset();catalog=false;help=false;
         cancelDrag();clock.reset();say("Free garden restored");
     }
@@ -179,19 +194,21 @@ class App {
         if(IsKeyPressed(KEY_K)||(click&&button==Action::palette)) {
             palette=(palette+1)%static_cast<int>(paletteNames.size());say(paletteNames[palette]);
         }
-        if(IsKeyPressed(KEY_B)||(click&&button==Action::frame)) cycleReference();
-        if(IsKeyPressed(KEY_G)) chooseReference(Reference::following);
+        if(IsKeyPressed(KEY_Z)||(click&&button==Action::layers)) {layersOpen=!layersOpen;hud=true;help=false;}
+        if(IsKeyPressed(KEY_B)||(click&&button==Action::frame)) {cycleReference();return;}
+        if(IsKeyPressed(KEY_G)) {chooseReference(Reference::following);return;}
         if(IsKeyPressed(KEY_L)||(click&&button==Action::exposure)) {
             scene.setExposure(!scene.longExposure());
             say(scene.longExposure()?"Long exposure . up to 192 seconds":"Fading ink . up to 32 seconds");
         }
         if(IsKeyPressed(KEY_C)||(click&&button==Action::erase)) {
-            scene.clearTraces();say("Ink cleared . bodies kept");
+            if(hasActiveHistory())rememberLayers(true);
+            scene.clearTraces();say("Active ink cleared . frozen layers kept");
         }
         if(IsKeyPressed(KEY_N)) {
             auto before=snapshot(); scene.clear(); selected=-1;
-            edited(std::move(before)); camera={}; clock.reset(); paused=true;
-            say("Empty canvas . drag to plant");
+            edited(std::move(before)); if(layers.empty())camera={}; clock.reset(); paused=true;
+            say(layers.empty()?"Empty canvas . drag to plant":"Active plate empty . frozen ink kept");
         }
         if(IsKeyPressed(KEY_R) || (click&&button==Action::restore)) {
             if((click&&button==Action::restore)||IsKeyDown(KEY_LEFT_SHIFT)||IsKeyDown(KEY_RIGHT_SHIFT)) {
@@ -202,7 +219,7 @@ class App {
         if(IsKeyPressed(KEY_U)&&undo) undoLast();
         if(IsKeyPressed(KEY_I)) {
             if(scene.bodies().empty())say("Plant a body first");
-            else { selected=(selected+1)%static_cast<int>(scene.bodies().size());hud=true;help=false; }
+            else { selected=(selected+1)%static_cast<int>(scene.bodies().size());hud=true;help=false;layersOpen=false; }
         }
         if(IsKeyPressed(KEY_F)||(click&&button==Action::fit)) fit();
         if(IsKeyPressed(KEY_T)||(click&&button==Action::star)) {
@@ -247,7 +264,7 @@ class App {
     }
     void saveArchive() {
         GardenRecord record{scene,baseline,camera.center,camera.zoom,study,originalStudy,selected,rate,palette,
-                            plantMass,nextInk,paused};
+                            plantMass,nextInk,paused,layers};
         auto saved=saveGarden(archiveRoot,archiveName,record);
         if(!saved) {archiveMessage=saved.error();std::fprintf(stderr,"Save failed: %s\n",archiveMessage.c_str());return;}
         archiveMessage="Saved: "+archiveName;refreshArchive();
@@ -266,6 +283,7 @@ class App {
         if(!loaded) {archiveMessage=loaded.error();std::fprintf(stderr,"Load failed: %s\n",archiveMessage.c_str());return;}
         const auto& r=*loaded;
         scene=std::move(loaded->world);baseline=std::move(loaded->baseline);
+        layers=std::move(loaded->layers);pendingFrame.reset();
         camera={r.center,r.zoom};study=r.study;originalStudy=r.originalStudy;selected=r.selected;
         rate=r.rate;palette=r.palette;plantMass=r.plantMass;nextInk=r.nextInk;paused=r.paused;
         undo.reset();archiveOpen=false;help=false;cancelDrag();clock.reset();
@@ -319,33 +337,40 @@ class App {
         const bool longer=scene.longExposure();
         scene=specimen(i); scene.setExposure(longer);
         study=originalStudy=i; selected=-1; baseline.reset();undo.reset();
-        camera={}; cancelDrag(); clock.reset();paused=false; nextInk=1;
-        say("Study loaded");
+        if(layers.empty())camera={};
+        cancelDrag(); clock.reset();paused=false; nextInk=1;
+        say(layers.empty()?"Study loaded":"Study loaded . frozen ink kept");
     }
     void fit() {
-        paused=true; clock.reset();
-        camera={};
-        if(scene.bodies().empty()) return;
-        Vec lo=scene.relative(scene.bodies().front().position), hi=lo;
-        for(const auto& b:scene.bodies()) {
-            const auto p=scene.relative(b.position);
-            lo.x=std::min(lo.x,p.x);lo.y=std::min(lo.y,p.y);
-            hi.x=std::max(hi.x,p.x);hi.y=std::max(hi.y,p.y);
-        }
+        paused=true; clock.reset(); camera={};
+        std::optional<Vec> lo,hi;
+        auto include=[&](Vec p) {
+            if(!lo) {lo=hi=p;return;}
+            lo->x=std::min(lo->x,p.x);lo->y=std::min(lo->y,p.y);
+            hi->x=std::max(hi->x,p.x);hi->y=std::max(hi->y,p.y);
+        };
+        for(const auto& b:scene.bodies())include(scene.relative(b.position));
         if(inChallenge())for(auto g:challenges[challengeIndex].gates) {
-            lo.x=std::min(lo.x,g.center.x-g.radius);lo.y=std::min(lo.y,g.center.y-g.radius);
-            hi.x=std::max(hi.x,g.center.x+g.radius);hi.y=std::max(hi.y,g.center.y+g.radius);
+            include(g.center-Vec{g.radius,g.radius});include(g.center+Vec{g.radius,g.radius});
         }
-        const Vec middle=lo*0.5+hi*0.5, span=hi-lo;
+        for(const auto& layer:layers)if(layer.visible&&layer.opacity>0)
+            for(const auto& trace:layer.traces)for(auto p:trace.samples)include(p);
+        if(!lo)return;
+        const Vec middle=*lo*0.5+*hi*0.5, span=*hi-*lo;
         const double z=std::min({1.6,90.0/std::max(1.0,span.x),58.0/std::max(1.0,span.y)});
         if(z<0.015 || !std::isfinite(z)) {
             const auto bodies=scene.bodies();
-            const auto& focus=selected>=0?bodies[selected]:*std::ranges::max_element(bodies,{},&Body::mass);
-            camera.center=scene.relative(focus.position);
-            say("System dispersed . centered on one body");
+            if(!bodies.empty()) {
+                const auto& focus=selected>=0?bodies[selected]:*std::ranges::max_element(bodies,{},&Body::mass);
+                camera.center=scene.relative(focus.position);
+                say("System dispersed . centered on one body");
+            } else {
+                camera.center=middle;camera.zoom=0.015;
+                say("Ink dispersed . minimum zoom");
+            }
         } else {
             camera.center=middle;camera.zoom=z;
-            say("Current bodies fitted");
+            say(layers.empty()?"Current bodies fitted":"Composition fitted");
         }
     }
     int hit(Vector2 mouse) const {
@@ -366,6 +391,13 @@ class App {
                 selected=static_cast<int>(ink->body);
                 say("Ink change undone . orbit kept");
             }
+        } else if(auto* layer=std::get_if<LayerUndo>(&last)) {
+            layers=std::move(layer->layers);
+            if(layer->world) {
+                scene=std::move(*layer->world);camera=layer->camera;selected=layer->selected;
+                paused=true;clock.reset();cancelDrag();
+                say("Active ink restored . time paused");
+            } else say("Layer change undone . orbit kept");
         } else {
             auto& bodies=std::get<Snapshot>(last);
             restore(bodies);baseline=std::move(bodies);fit();say("Last edit undone");
@@ -452,19 +484,97 @@ class App {
         const double magnitude=std::hypot(d.x,d.y);
         return d*(magnitude>0?std::min(0.65,60.0/magnitude):0);
     }
+    bool hasActiveHistory()const {
+        // Hidden trails are still recordings. Ask before changing their frame,
+        // even when a visible-ink freeze isn't possible.
+        const auto origin=scene.origin();
+        for(std::size_t i=0;i<scene.bodies().size();++i) {
+            const auto& path=scene.trail(i);
+            if(!path.size())continue;
+            const auto start=path[0];
+            if(start!=scene.bodies()[i].position-origin)return true;
+            for(std::size_t j=1;j<path.size();++j)if(path[j]!=start)return true;
+        }
+        return false;
+    }
+    bool canFreeze()const {
+        return layers.size()<maxFrozenLayers&&hasLayerInk(scene);
+    }
+    void rememberLayers(bool withWorld=false) {
+        undo=LayerUndo{layers,withWorld?std::optional{scene}:std::nullopt,camera,selected};
+    }
+    bool freezeActive() {
+        if(layers.size()>=maxFrozenLayers) {say("Four frozen layers . remove one to freeze");return false;}
+        auto captured=captureLayer(scene,palette);
+        if(!captured) {say("No visible active ink to freeze");return false;}
+        rememberLayers(true);
+        layers.push_back(std::move(*captured));
+        scene.clearTraces();
+        say("Ink frozen . active layer starts fresh");
+        return true;
+    }
+    void layerInput(LayerHit hit) {
+        using enum LayerControl;
+        if(hit.control==freeze) {freezeActive();return;}
+        if(hit.control==close) {layersOpen=false;return;}
+        if(hit.control==none||hit.index>=layers.size())return;
+        auto& layer=layers[hit.index];
+        switch(hit.control) {
+            case visibility:
+                rememberLayers();layer.visible=!layer.visible;return;
+            case raise:
+                if(hit.index+1<layers.size()) {
+                    rememberLayers();std::swap(layer,layers[hit.index+1]);
+                }return;
+            case lower:
+                if(hit.index>0) {
+                    rememberLayers();std::swap(layer,layers[hit.index-1]);
+                }return;
+            case opacity: {
+                const double amount=std::clamp(std::round((layer.opacity+0.1*hit.value)*1000)/1000,0.,1.);
+                if(amount!=layer.opacity) {rememberLayers();layer.opacity=amount;}return;
+            }
+            case remove:
+                rememberLayers();layers.erase(layers.begin()+static_cast<std::ptrdiff_t>(hit.index));
+                say("Frozen layer removed . U restores");return;
+            default:return;
+        }
+    }
     bool overOverlay(Vector2 mouse) const {
         return hud && (inChallenge()?challengeHudOccludes(mouse,help):
-            hudOccludes(mouse,help)||(!help&&selected>=0&&inspectorOccludes(mouse)));
+            hudOccludes(mouse,help)||(!help&&(layersOpen?layersOccludes(mouse):
+                selected>=0&&inspectorOccludes(mouse))));
+    }
+    void applyReference(Reference r) {
+        const auto old=scene.origin();
+        if(!scene.setReference(r,selected<0?0:static_cast<std::size_t>(selected)))return;
+        // A print's zero is the origin of its drawing coordinates, shared by
+        // all layers. With a print on the sheet don't move the camera when
+        // changing which physical origin supplies the coordinates of new ink.
+        if(layers.empty())camera.center=r==Reference::inertial?camera.center+old:Vec{};
+        if(r==Reference::following)say("Following selection . new active ink");
+        else if(r==Reference::barycentric)say("Mass center . new active ink");
+        else say("Inertial frame . new active ink");
     }
     void chooseReference(Reference r) {
-        const auto old=scene.origin();
-        if(r==Reference::following && selected<0) {say("Select a body to follow");return;}
-        if(!scene.setReference(r,selected<0?0:static_cast<std::size_t>(selected))) return;
-        // Anchor the new moving reference at its origin; retain useful scale.
-        camera.center=r==Reference::inertial?camera.center+old:Vec{};
-        if(r==Reference::following) say("Following selection . new ink");
-        else if(r==Reference::barycentric) say("Mass center . new ink");
-        else say("Inertial frame . new ink");
+        if(r==Reference::following&&selected<0) {say("Select a body to follow");return;}
+        if(r==scene.reference()&&(r!=Reference::following||scene.followed()==static_cast<std::size_t>(selected)))return;
+        if(hasActiveHistory()) {
+            pendingFrame=r;hud=true;help=false;cancelDrag();clock.reset();
+        } else applyReference(r);
+    }
+    void frameChoiceInput(Vector2 mouse,bool click) {
+        auto action=click?frameHit(mouse):FrameAction::none;
+        if(IsKeyPressed(KEY_ESCAPE))action=FrameAction::cancel;
+        else if(IsKeyPressed(KEY_ENTER)||IsKeyPressed(KEY_KP_ENTER))action=FrameAction::freeze;
+        else if(IsKeyPressed(KEY_D))action=FrameAction::discard;
+        if(action==FrameAction::none)return;
+        if(action==FrameAction::cancel) {pendingFrame.reset();clock.reset();return;}
+        if(action==FrameAction::freeze) {
+            if(!freezeActive())return;
+        } else rememberLayers(true);
+        applyReference(*pendingFrame);
+        pendingFrame.reset();clock.reset();
     }
     void cycleReference() {
         const auto r=scene.reference();
@@ -508,6 +618,7 @@ class App {
             else if(catalog) {catalog=false;clock.reset();}
             else if(drag!=Gesture::none) cancelDrag();
             else if(help) help=false;
+            else if(layersOpen)layersOpen=false;
             else selected=-1;
         }
         if(!IsWindowFocused() && drag!=Gesture::none) cancelDrag();
@@ -525,17 +636,20 @@ class App {
         } else if(catalog) {
             if(!toggled)catalogInput(mouse,click);
         } else if(!openedArchive&&!toggled&&drag==Gesture::none) {
-            const bool panelClick=click&&!inChallenge()&&hud&&!help&&selected>=0&&inspectorOccludes(mouse);
-            if(panelClick)inspectorInput(inspectorHit(mouse));
+            const bool layerClick=click&&!inChallenge()&&hud&&!help&&layersOpen&&layersOccludes(mouse);
+            const bool panelClick=click&&!inChallenge()&&hud&&!help&&!layersOpen&&selected>=0&&inspectorOccludes(mouse);
+            if(layerClick)layerInput(layerHit(mouse,layers.size()));
+            else if(panelClick)inspectorInput(inspectorHit(mouse));
             else if(inChallenge())challengeInput(button,click);
             else freeInput(button,click);
-            if(!panelClick&&!catalog&&!overOverlay(mouse))navigateCamera(mouse);
-            if(!panelClick&&!catalog&&click && button==Action::none && !overOverlay(mouse)) {
+            if(!pendingFrame&&!layerClick&&!panelClick&&!catalog&&!overOverlay(mouse))navigateCamera(mouse);
+            if(!pendingFrame&&!layerClick&&!panelClick&&!catalog&&click&&button==Action::none&&!overOverlay(mouse)) {
                 selected=hit(mouse); start=world(mouse);startPx=mouse;previewVelocity.reset();
                 if(inChallenge()) {
                     if(editable(selected))drag=Gesture::velocity;
                     else if(selected>=0)say(ready()?"Only marked bodies are editable":"Launch velocities are locked . Retry to edit");
                 } else if(selected>=0) {
+                    layersOpen=false;
                     if(IsKeyDown(KEY_LEFT_SHIFT)||IsKeyDown(KEY_RIGHT_SHIFT)) drag=Gesture::move;
                     else if(IsKeyDown(KEY_V)||IsKeyDown(KEY_LEFT_ALT)||IsKeyDown(KEY_RIGHT_ALT)) drag=Gesture::velocity;
                     else say("Body selected . edit its ink in the inspector");
@@ -572,6 +686,8 @@ public:
         Action button=Action::none;
         if(hexDraft) {
             hexInput(mouse,click); // Typed letters cannot trigger garden shortcuts.
+        } else if(pendingFrame) {
+            frameChoiceInput(mouse,click);
         } else if(inkView) {
             if(IsKeyPressed(KEY_A)||IsKeyPressed(KEY_ESCAPE))inkView=false;
             else {
@@ -598,7 +714,7 @@ public:
             }
             cancelDrag();
         }
-        if(!archiveOpen&&!catalog&&!paused&&drag==Gesture::none&&(!inChallenge()||running())) {
+        if(!archiveOpen&&!catalog&&!pendingFrame&&!paused&&drag==Gesture::none&&(!inChallenge()||running())) {
             const int steps=clock.consume(GetFrameTime(),speeds[rate]);
             for(int i=0;i<steps;++i) {
                 if(!scene.step()) {
@@ -617,11 +733,14 @@ public:
                 }
             }
         }
-        const bool panelControl=hud&&!inkView&&!archiveOpen&&!catalog&&!inChallenge()&&!help&&selected>=0&&
-                                inspectorHit(mouse).control!=InspectorControl::none;
+        const bool panelControl=hud&&!inkView&&!archiveOpen&&!catalog&&!inChallenge()&&!help&&
+            (pendingFrame?frameHit(mouse)!=FrameAction::none:
+             layersOpen?layerHit(mouse,layers.size()).control!=LayerControl::none:
+             selected>=0&&inspectorHit(mouse).control!=InspectorControl::none);
         SetMouseCursor(hexDraft?MOUSE_CURSOR_IBEAM:button!=Action::none||panelControl?MOUSE_CURSOR_POINTING_HAND:MOUSE_CURSOR_DEFAULT);
         BeginDrawing();
         ClearBackground(field(palette));
+        drawFrozenLayers(layers,camera);
         if(inkView)drawTrailsOnly(scene,camera,palette);
         else drawGarden(scene,camera,hud&&!exportPending?selected:-1,palette);
         if(exportPending)exportCanvas(); // Before every marker, selection, arrow, HUD or modal.
@@ -643,7 +762,7 @@ public:
             }
         }
         if(!inkView&&hud) {
-            if(!help&&drag==Gesture::none&&!scene.bodies().empty()&&!hasVisibleBody()) {
+            if(!help&&layers.empty()&&drag==Gesture::none&&!scene.bodies().empty()&&!hasVisibleBody()) {
                 constexpr const char* text="Outside the plate . F to fit and pause";
                 label(text,(GetScreenWidth()-textWidth(text,17))/2.f,GetScreenHeight()/2.f,17,ink(1,palette));
             }
@@ -656,12 +775,15 @@ public:
                 selected<0?plantingInk():scene.bodies()[selected].ink,
                 selected<0?plantMass:scene.bodies()[selected].mass,speeds[rate],paused,help,palette,scene.reference(),scene.longExposure(),
                 GetTime()<noticeUntil?notice.c_str():"",
-                selected<0?std::nullopt:std::optional{bodyInk(scene.bodies()[selected],palette)}});
-            if(!inChallenge()&&!catalog&&!archiveOpen&&!help&&selected>=0&&drag==Gesture::none) {
-                drawInspector(scene.bodies()[selected],selected,static_cast<int>(scene.bodies().size()),palette,
+                selected<0?std::nullopt:std::optional{bodyInk(scene.bodies()[selected],palette)},
+                layersOpen,static_cast<int>(layers.size())});
+            if(!inChallenge()&&!catalog&&!archiveOpen&&!pendingFrame&&!help&&drag==Gesture::none) {
+                if(layersOpen)drawLayerPanel(layers,canFreeze(),palette);
+                else if(selected>=0)drawInspector(scene.bodies()[selected],selected,static_cast<int>(scene.bodies().size()),palette,
                               hexDraft?std::optional<std::string_view>{*hexDraft}:std::nullopt);
             }
         }
+        if(pendingFrame)drawFrameChoice(scene.reference(),*pendingFrame,canFreeze(),palette);
         if(catalog)drawCatalog(catalogFocus,completed,inChallenge(),palette);
         if(archiveOpen) {
             const auto location=archiveRoot.empty()?std::string("Local data directory unavailable"):
