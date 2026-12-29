@@ -21,7 +21,7 @@ class App {
     static constexpr std::array<double,5> speeds{0.25,0.5,1,2,4};
     double plantMass=1;
     unsigned nextInk=1;
-    bool paused=false, hud=true, help=false;
+    bool paused=false, hud=true, help=false, remaximize=false;
     Gesture drag=Gesture::none;
     Vec start{};
     Vector2 startPx{};
@@ -81,6 +81,18 @@ public:
         const Vector2 mouse=GetMousePosition();
         const int h=GetScreenHeight();
         if(IsKeyPressed(KEY_Q)) return false;
+        if(IsKeyPressed(KEY_F11)) {
+            drag=Gesture::none;
+            if(IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE)) {
+                ToggleBorderlessWindowed();
+                if(remaximize) MaximizeWindow();
+            } else {
+                remaximize=IsWindowMaximized();
+                if(remaximize) RestoreWindow();
+                ToggleBorderlessWindowed();
+            }
+        }
+        if(IsWindowResized()) drag=Gesture::none;
         if(IsKeyPressed(KEY_TAB)) {hud=!hud; help=false;}
         if(IsKeyPressed(KEY_H)) {hud=true; help=!help;}
         if(IsKeyPressed(KEY_ESCAPE)) {
@@ -200,10 +212,24 @@ int main(int argc, char** argv) {
         }
         glfwDestroyWindow(probe);
     }
-    SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_MSAA_4X_HINT);
-    InitWindow(1280,800,"Gravity Garden");
+    int width=1280,height=800;
+    if(!renderCheck) {
+        if(auto monitor=glfwGetPrimaryMonitor()) {
+            int x{},y{},w{},h{};
+            glfwGetMonitorWorkarea(monitor,&x,&y,&w,&h);
+            if(w>0 && h>0) {width=std::max(650,w-80);height=std::max(480,h-90);}
+        }
+    }
+    // X11 coordinates are framebuffer pixels. Do not double-scale them with
+    // raylib's GLFW high-DPI screen matrix; on macOS request a Retina drawable.
+    unsigned flags=FLAG_WINDOW_RESIZABLE | FLAG_MSAA_4X_HINT;
+#ifdef __APPLE__
+    flags|=FLAG_WINDOW_HIGHDPI;
+#endif
+    SetConfigFlags(flags);
+    InitWindow(width,height,"Gravity Garden");
     if(!IsWindowReady()) return 1;
-    if(!renderCheck) SetWindowMinSize(650,480);
+    if(!renderCheck) {SetWindowMinSize(650,480); MaximizeWindow();}
     SetExitKey(KEY_NULL);
     SetTargetFPS(60);
     loadType();
@@ -212,7 +238,7 @@ int main(int argc, char** argv) {
     if(renderCheck) {
         for(int i=0;i<3;++i) app.frame();
         Image frame=LoadImageFromScreen();
-        success=frame.data && frame.width==GetScreenWidth() && frame.height==GetScreenHeight()
+        success=frame.data && frame.width==GetRenderWidth() && frame.height==GetRenderHeight()
                 && ExportImage(frame,argv[2]);
         UnloadImage(frame);
     } else while(!WindowShouldClose() && app.frame()) {}

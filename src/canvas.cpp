@@ -163,7 +163,7 @@ void drawHud(const Hud& s) {
             {"[ ]  /  M","Fine / preset mass"},{"Space  /  - +","Pause / time scale"},
             {"Delete  /  Esc","Remove / deselect"},{"R  /  U","Restart / undo edit"},
             {"1  2  3","Load a study"},{"N  /  F","Blank canvas / recenter"},
-            {"Tab  /  H","Hide UI / guide"},{"Q","Quit"}}};
+            {"Tab  /  H","Hide UI / guide"},{"F11  /  Q","Borderless / quit"}}};
         float y=top+55;
         for(auto [key,value]:rows) {
             label(key,left+17,y,16,ink(1),0.3f); label(value,left+162,y,16,paper,0.3f); y+=23;

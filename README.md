@@ -29,7 +29,7 @@ ctest --test-dir build-core --output-on-failure
 
 ## Your first drawing
 
-Press **Space** to hold time. Drag **from an empty spot in the direction you want the new body to travel**. A longer drag gives it a larger velocity; the arrow shows the direction and speed before you release. A click without a drag plants a stationary mass. Press Space again to watch. Try a sideways launch near the star rather than aiming at its centre.
+The game opens in a monitor-sized, resizable window and asks the window manager to maximize it. Press **F11** for borderless mode; press it again to return. Press **Space** to hold time. Drag **from an empty spot in the direction you want the new body to travel**. A longer drag gives it a larger velocity; the arrow shows the direction and speed before you release. A click without a drag plants a stationary mass. Press Space again to watch. Try a sideways launch near the star rather than aiming at its centre.
 
 | Gesture | Result |
 | --- | --- |
@@ -43,7 +43,7 @@ Press **Space** to hold time. Drag **from an empty spot in the direction you wan
 | `R` | Return to your most recently edited arrangement; unedited studies return to their starting composition. |
 | `1` / `2` / `3` | Load Corolla, Doublet or Figure eight. Loading a new study replaces the current canvas. |
 | `N` | Start a blank, paused plate; U can restore the previous scene. |
-| `H` / Tab / `Q` | Open the field guide / hide or restore the UI / quit. |
+| `H` / Tab / F11 / `Q` | Open the field guide / hide or restore the UI / toggle borderless / quit. |
 
 ## Physical and visual rules
 
