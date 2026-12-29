@@ -162,4 +162,8 @@ A real interactive X11/Wayland session, physical mouse, fractional compositor sc
 
 ## Typeface notes
 
-The title and controls use ASCII subsets of Cormorant Garamond Regular and IBM Plex Sans Regular, renamed Garden Folio and Garden Text. Their SIL Open Font Licenses and original copyright notices accompany the font files in [assets/type](assets/type/). raylib and its embedded dependencies retain their upstream notices.
+The large Gravity Garden title uses Cormorant Garamond Regular. The controls and reading text use IBM Plex Sans Regular, with Medium reserved for prominent actions and values. All are embedded ASCII subsets under the SIL Open Font License, with their original notices and the naming of the modified subsets in [assets/type](assets/type/).
+
+UI text is rasterized into cached grayscale glyph atlases selected for its actual drawable pixel size, instead of shrinking one large atlas for every label. Text anchors are aligned to the drawable pixel grid; measurements and drawing share the same font metrics. Smaller captions use a larger size and stronger contrast. On Linux the existing X11/XWayland path is retained: any additional resampling by a fractional-scale compositor remains outside the application's control. No compositor setting is changed, and the drawing/export renderer is unchanged.
+
+raylib and its embedded dependencies retain their upstream notices.
