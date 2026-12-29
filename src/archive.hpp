@@ -16,9 +16,12 @@ struct GardenRecord {
     double plantMass=1;
     unsigned nextInk=1;
     bool paused=false;
+    FrozenLayers layers;
 };
-// One world with 24 long-exposure trails fits comfortably beneath this cap.
-inline constexpr std::size_t maxArchiveBytes=10*1024*1024;
+// Each world/plate with 24 long-exposure strokes fits beneath 10 MiB even
+// at maximum printed double precision. Legacy formats keep the original cap.
+inline constexpr std::size_t legacyArchiveBytes=10*1024*1024;
+inline constexpr std::size_t maxArchiveBytes=(maxFrozenLayers+1)*legacyArchiveBytes;
 [[nodiscard]] std::filesystem::path archiveDirectory();
 // Publish a fully encoded file without overwriting an existing destination.
 [[nodiscard]] std::expected<std::filesystem::path,std::string>

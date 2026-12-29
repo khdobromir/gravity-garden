@@ -62,13 +62,18 @@ GardenRecord populated() {
 }
 void roundtrip(const fs::path& dir) {
     auto r=populated();
+    auto plate=captureLayer(r.world,r.palette);
+    require(plate && plate->traces.size()==1,"capture visible following-frame stroke");
+    r.layers.push_back(std::move(*plate));
+    r.layers.push_back({{{{{1,2},{3,-4}},0xffc7ea,1.25,1.75,.4}},false,Reference::inertial,false,.23});
     auto path=saveGarden(dir,"My Garden",r);
     require(path.has_value(),path?"":path.error());
     require(path->filename()=="my garden.garden","canonical case-safe file path");
-    require(fs::file_size(*path)<maxArchiveBytes,"long exposure archive below size cap");
+    require(fs::file_size(*path)<maxArchiveBytes,"long exposure archive with layers below size cap");
     auto loaded=loadGarden(dir,"MY GARDEN");
     require(loaded.has_value(),loaded?"":loaded.error());
     sameWorld(r.world,loaded->world);
+    require(r.layers==loaded->layers,"ordered frozen layers, styling, visibility, frame and geometry roundtrip exactly");
     require(r.baseline==loaded->baseline&&r.center==loaded->center&&r.zoom==loaded->zoom&&r.study==loaded->study&&
         r.originalStudy==loaded->originalStudy&&r.selected==loaded->selected&&r.rate==loaded->rate&&r.palette==loaded->palette&&
         r.plantMass==loaded->plantMass&&r.nextInk==loaded->nextInk&&r.paused==loaded->paused,"all editor metadata roundtrip exactly");
@@ -78,8 +83,9 @@ void roundtrip(const fs::path& dir) {
         require(r.world.step()&&loaded->world.step(),"original and restored integrators remain finite");
         sameWorld(r.world,loaded->world);
     }
+    require(r.layers==loaded->layers,"frozen layers remain independent during continuation");
     const auto before=readFixture(*path);
-    require(before.starts_with("GRAVITY_GARDEN 2\n"),"new archives identify their format");
+    require(before.starts_with("GRAVITY_GARDEN 3\n"),"new archives identify their format");
     require(!saveGarden(dir,"my garden",GardenRecord{}),"case-insensitive collision never overwrites");
     require(readFixture(*path)==before,"existing file unchanged after duplicate save");
     GardenRecord empty;empty.study=-1;empty.baseline.emplace();empty.world.setReference(Reference::barycentric);
@@ -95,7 +101,7 @@ void roundtrip(const fs::path& dir) {
     require(!denorm->baseline,"absent checkpoint remains absent");
     auto names=listGardens(dir);
     require(names&&*names==std::vector<std::string>{"A Blank","My Garden","Tiny"},"list sorted display names");
-    std::cout<<"Roundtrip: "<<before.size()<<" bytes, two wrapped long-exposure trails; 45 subsequent ticks matched exactly\n";
+    std::cout<<"Roundtrip: "<<before.size()<<" bytes, two wrapped long-exposure trails and two plates; 45 subsequent ticks matched exactly\n";
 }
 void styleVersions(const fs::path& dir) {
     fs::create_directory(dir);
@@ -112,12 +118,13 @@ void styleVersions(const fs::path& dir) {
             legacy->baseline->at(0)==Body{{-1,2},{-2,1},3,2,{}} &&
             legacy->world.followed()==0 && legacy->world.phase()==5 && legacy->world.trail(0).size()==2,
             "legacy palette slots keep default width, brightness, opacity and visibility in both snapshots");
-    require(saveGarden(dir,"Modern",*legacy).has_value(),"legacy record can be resaved as v2");
+    require(legacy->layers.empty(),"v1 has no layers");
+    require(saveGarden(dir,"Modern",*legacy).has_value(),"legacy record can be resaved as v3");
     auto modern=loadGarden(dir,"Modern");require(modern.has_value(),"upgraded archive opens");
     sameWorld(modern->world,legacy->world);
     require(modern->baseline==legacy->baseline,"upgraded checkpoint equals legacy checkpoint");
     const auto names=listGardens(dir);
-    require(names && *names==std::vector<std::string>{"Legacy","Modern"},"catalogue lists both versions");
+    require(names && *names==std::vector<std::string>{"Legacy","Modern"},"catalogue lists v1 and v3");
 
     auto bytes=readFixture(dir/"modern.garden");
     const std::string normal="STYLE -1 1 1 1 1 1";
@@ -127,11 +134,100 @@ void styleVersions(const fs::path& dir) {
                               "STYLE 0 3.01 1 1 1 1","STYLE -1 1 .24 1 1 1","STYLE -1 1 nan 1 1 1",
                               "STYLE -1 1 1 1.01 1 1","STYLE -1 1 1 1 2 1","STYLE -1 1 1 1 1 -1"}) {
             auto bad=bytes;bad.replace(offset,normal.size(),replacement);
-            writeFixture(dir/"modern.garden",bad);require(!loadGarden(dir,"Modern"),"invalid or missing v2 style rejected");
+            writeFixture(dir/"modern.garden",bad);require(!loadGarden(dir,"Modern"),"invalid or missing v3 style rejected");
         }
     }
+    const std::string v2="GRAVITY_GARDEN 2\nNAME \"Second\"\nVIEW 0 0 1 -1 0 0 2 2 1 1 1\n"
+        "WORLD 2 0 0 5 1\nBODY 2 -3 1 -1 1 5\nSTYLE 16777215 3 .25 .3 0 1\nTRAIL 2\n0 0\n0 0\n"
+        "BASELINE 1\nBODY -1 2 -2 1 3 2\nSTYLE -1 .5 2 1 1 0\nEND\n";
+    writeFixture(dir/"second.garden",v2);
+    auto second=loadGarden(dir,"Second");
+    require(second && second->layers.empty() && second->baseline &&
+        second->world.bodies()[0].style==BodyStyle{0xffffff,3,.25,.3,false,true} &&
+        second->baseline->at(0).style==BodyStyle{std::nullopt,.5,2,1,true,false},
+        "independent v2 fixture migrates both body styles without inventing layers");
+    require(saveGarden(dir,"Second upgraded",*second).has_value(),"upgrade v2 to v3");
+    auto upgraded=loadGarden(dir,"Second upgraded");
+    require(upgraded && upgraded->layers.empty() && upgraded->baseline==second->baseline,"upgraded v2 checkpoint and absent layers");
+    sameWorld(second->world,upgraded->world);
+    auto allVersions=listGardens(dir);
+    require(allVersions && *allVersions==std::vector<std::string>{"Legacy","Modern","Second","Second upgraded"},
+            "catalogue handles all three versions");
+    fs::resize_file(dir/"second.garden",legacyArchiveBytes+1);
+    require(!loadGarden(dir,"Second"),"legacy 10 MiB size cap retained on load");
+    allVersions=listGardens(dir);require(allVersions && allVersions->size()==3,"legacy size cap retained in catalogue");
     legacy->baseline->at(0).style.width=0;
     require(!saveGarden(dir,"Invalid",*legacy) && !fs::exists(dir/"invalid.garden"),"invalid in-memory checkpoint style cannot be published");
+}
+void layerVersions(const fs::path& dir) {
+    fs::create_directory(dir);
+    const std::string v3="GRAVITY_GARDEN 3\nNAME \"Layered\"\nVIEW 0 0 1 -1 0 -1 2 2 1 1 1\n"
+        "WORLD 0 -1 0 0 0\nBASELINE -1\nLAYERS 1\nLAYER 0 2 1 .8 1\n"
+        "STROKE 42 1.5 2 .3 2\n0 0\n2 -1\nEND\n";
+    const auto path=dir/"layered.garden";
+    writeFixture(path,v3);
+    auto original=loadGarden(dir,"Layered");
+    const FrozenLayer expected{{{{{0,0},{2,-1}},42,1.5,2,.3}},false,Reference::following,true,.8};
+    require(original && original->layers==FrozenLayers{expected},"independently authored v3 layer-only scene");
+    const auto altered=[&](std::string_view from,std::string_view to) {
+        auto text=v3;const auto where=text.find(from);require(where!=std::string::npos,"fixture target exists");
+        text.replace(where,from.size(),to);return text;
+    };
+    for(const auto& bad:{
+        altered("LAYERS 1","LAYERS -1"),altered("LAYERS 1","LAYERS 5"),altered("LAYERS 1","LAYERS 0"),
+        altered("LAYERS 1","LAYERS 2"),altered("LAYERS 1",""),
+        altered("LAYER 0 2 1 .8 1","LAYER 2 2 1 .8 1"),
+        altered("LAYER 0 2 1 .8 1","LAYER 0 3 1 .8 1"),
+        altered("LAYER 0 2 1 .8 1","LAYER 0 2 2 .8 1"),
+        altered("LAYER 0 2 1 .8 1","LAYER 0 2 1 1.1 1"),
+        altered("LAYER 0 2 1 .8 1","LAYER 0 2 1 nan 1"),
+        altered("LAYER 0 2 1 .8 1","LAYER 0 2 1 .8 25"),
+        altered("STROKE 42 1.5 2 .3 2","STROKE -1 1.5 2 .3 2"),
+        altered("STROKE 42 1.5 2 .3 2","STROKE 16777216 1.5 2 .3 2"),
+        altered("STROKE 42 1.5 2 .3 2","STROKE 42 0 2 .3 2"),
+        altered("STROKE 42 1.5 2 .3 2","STROKE 42 1.5 2.1 .3 2"),
+        altered("STROKE 42 1.5 2 .3 2","STROKE 42 1.5 2 0 2"),
+        altered("STROKE 42 1.5 2 .3 2","STROKE 42 1.5 2 1.1 2"),
+        altered("STROKE 42 1.5 2 .3 2","STROKE 42 1.5 2 .3 1"),
+        altered("STROKE 42 1.5 2 .3 2","STROKE 42 1.5 2 .3 962"),
+        altered("STROKE 42 1.5 2 .3 2","STROKE 42 1.5 2 .3 5762"),
+        altered("2 -1\nEND","0 0\nEND"),altered("2 -1\nEND","2 nan\nEND"),
+        altered("2 -1\nEND","2 1e13\nEND"),v3+"extra\n",
+        v3.substr(0,v3.size()-5)}) {
+        writeFixture(path,bad);require(!loadGarden(dir,"Layered"),"malformed v3 layer rejected");
+    }
+    original->layers.resize(maxFrozenLayers+1,expected);
+    require(!saveGarden(dir,"Too many",*original),"too many in-memory layers rejected");
+    original->layers.resize(1);
+    original->layers[0].traces[0].samples[0].x=1e13;
+    require(!saveGarden(dir,"Out of bounds",*original),"frozen point outside archive coordinates rejected");
+}
+void maximumLayers(const fs::path& dir) {
+    GardenRecord r;r.world.setExposure(true);
+    std::vector<Trail> trails;
+    for(std::size_t n=0;n<maxBodies;++n) {
+        require(r.world.add({{static_cast<double>(n),0},{},1,2}),"maximum body count");
+        trails.emplace_back(true);
+        // Long decimal exponents are deliberately used to stress the file-size
+        // limit along with every layer/body/sample count.
+        for(std::size_t j=0;j<longTrailCapacity;++j)
+            trails.back().append({-std::numeric_limits<double>::denorm_min(),j%2?
+                -std::numeric_limits<double>::min():-std::numeric_limits<double>::denorm_min()});
+    }
+    require(r.world.restoreTrails(7,std::move(trails)),"full live archive ring");
+    auto plate=captureLayer(r.world,0);
+    require(plate&&plate->traces.size()==maxBodies,"maximum capture");
+    r.layers.assign(maxFrozenLayers,*plate);
+    r.layers.front().opacity=0;
+    r.layers.back().visible=false;
+    const auto path=saveGarden(dir,"Full",r);
+    require(path.has_value(),path?"":path.error());
+    const auto bytes=fs::file_size(*path);
+    require(bytes>legacyArchiveBytes && bytes<maxArchiveBytes,"maximum geometry fits new cap but would exceed legacy cap");
+    auto loaded=loadGarden(dir,"Full");
+    require(loaded && loaded->layers==r.layers,"every frozen point at maximum capacity survives roundtrip");
+    sameWorld(r.world,loaded->world);
+    std::cout<<"Maximum composition: "<<bytes<<" bytes, four layers of 24 full trails plus live world\n";
 }
 void malformed(const fs::path& dir) {
     const std::string valid="GRAVITY_GARDEN 1\nNAME \"Broken\"\nVIEW 0 0 1 -1 0 0 2 0 1 1 1\nWORLD 0 -1 0 0 1\nBODY 0 0 0 0 1 0\nTRAIL 1\n0 0\nBASELINE -1\nEND\n";
@@ -214,6 +310,6 @@ void trailRestoreValidation() {
 int main() {
     Sandbox sandbox;
     const auto dir=sandbox.path/"gardens";
-    roundtrip(dir);styleVersions(dir/"versions");malformed(dir);namesAndPublication(dir);trailRestoreValidation();
-    std::cout<<"passed: exact styled archive roundtrip, v1 compatibility, continuation, malformed and oversized files, safe paths, sorted listing, no-clobber saves/exports and atomic trail validation\n";
+    roundtrip(dir);styleVersions(dir/"versions");layerVersions(dir/"layer-versions");maximumLayers(dir/"maximum");malformed(dir);namesAndPublication(dir);trailRestoreValidation();
+    std::cout<<"passed: exact styled layered archive roundtrip, v1/v2 compatibility, continuation, malformed and oversized files, safe paths, sorted listing, no-clobber saves/exports and atomic trail validation\n";
 }

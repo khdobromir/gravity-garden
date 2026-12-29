@@ -13,7 +13,7 @@ namespace gg {
 namespace {
 namespace fs=std::filesystem;
 constexpr auto extension=".garden";
-constexpr int formatVersion=2;
+constexpr int formatVersion=3;
 constexpr double coordinateLimit=1e12;
 constexpr double minZoom=.015,maxZoom=18;
 constexpr int paletteCount=4,rateCount=5;
@@ -57,6 +57,12 @@ bool validRecord(const GardenRecord& r) {
         if(r.baseline->size()>maxBodies) return false;
         for(const auto& b:*r.baseline) if(!validBody(b)) return false;
     }
+    if(r.layers.size()>maxFrozenLayers) return false;
+    for(const auto& layer:r.layers) {
+        if(!validLayer(layer)) return false;
+        for(const auto& trace:layer.traces)
+            if(!std::ranges::all_of(trace.samples,validVector)) return false;
+    }
     return true;
 }
 void writeBody(std::ostream& out,const Body& b) {
@@ -82,6 +88,15 @@ void write(std::ostream& out,std::string_view name,const GardenRecord& r) {
     }
     out<<"BASELINE "<<(r.baseline?static_cast<int>(r.baseline->size()):-1)<<'\n';
     if(r.baseline) for(const auto& b:*r.baseline) writeBody(out,b);
+    out<<"LAYERS "<<r.layers.size()<<'\n';
+    for(const auto& layer:r.layers) {
+        out<<"LAYER "<<static_cast<int>(layer.longExposure)<<' '<<static_cast<int>(layer.reference)<<' '
+           <<static_cast<int>(layer.visible)<<' '<<layer.opacity<<' '<<layer.traces.size()<<'\n';
+        for(const auto& trace:layer.traces) {
+            out<<"STROKE "<<trace.rgb<<' '<<trace.width<<' '<<trace.brightness<<' '<<trace.opacity<<' '<<trace.samples.size()<<'\n';
+            for(const auto point:trace.samples) out<<point.x<<' '<<point.y<<'\n';
+        }
+    }
     out<<"END\n";
 }
 bool tag(std::istream& in,std::string_view expected) {
@@ -92,7 +107,7 @@ bool tag(std::istream& in,std::string_view expected) {
 bool readBody(std::istream& in,Body& b,int version) {
     if(!tag(in,"BODY") || !(in>>b.position.x>>b.position.y>>b.velocity.x>>b.velocity.y>>b.mass>>b.ink)) return false;
     b.style={}; // v1 only stored the palette slot.
-    if(version==2) {
+    if(version>=2) {
         auto& s=b.style;
         int rgb=-1,showBody=0,showTrail=0;
         if(!tag(in,"STYLE") || !(in>>rgb>>s.width>>s.brightness>>s.opacity>>showBody>>showTrail)
@@ -103,12 +118,42 @@ bool readBody(std::istream& in,Body& b,int version) {
     }
     return validBody(b);
 }
+bool readLayer(std::istream& in,FrozenLayer& layer) {
+    int exposure=0,reference=0,visible=0,count=0;
+    if(!tag(in,"LAYER")||!(in>>exposure>>reference>>visible>>layer.opacity>>count)
+       ||(exposure!=0&&exposure!=1)||reference<0||reference>2||(visible!=0&&visible!=1)
+       ||!bounded(layer.opacity,0,1)||count<1||count>static_cast<int>(maxBodies)) return false;
+    layer.longExposure=exposure!=0;
+    layer.reference=static_cast<Reference>(reference);
+    layer.visible=visible!=0;
+    const auto cap=layer.longExposure?longTrailCapacity:trailCapacity;
+    layer.traces.reserve(static_cast<std::size_t>(count));
+    for(int i=0;i<count;++i) {
+        FrozenTrace trace;
+        int rgb=0,points=0;
+        if(!tag(in,"STROKE")||!(in>>rgb>>trace.width>>trace.brightness>>trace.opacity>>points)
+           ||rgb<0||rgb>static_cast<int>(BodyStyle::maxRgb)
+           ||points<2||points>static_cast<int>(cap+1)
+           ||!bounded(trace.width,BodyStyle::minWidth,BodyStyle::maxWidth)
+           ||!bounded(trace.brightness,BodyStyle::minBrightness,BodyStyle::maxBrightness)
+           ||!bounded(trace.opacity,0,1)||trace.opacity==0) return false;
+        trace.rgb=static_cast<unsigned>(rgb);
+        trace.samples.reserve(static_cast<std::size_t>(points));
+        for(int j=0;j<points;++j) {
+            Vec p;
+            if(!(in>>p.x>>p.y)||!validVector(p)) return false;
+            trace.samples.push_back(p);
+        }
+        layer.traces.push_back(std::move(trace));
+    }
+    return true;
+}
 struct Header {std::string name; int version;};
 std::expected<Header,std::string> readHeader(std::istream& in,std::string_view lookup) {
     constexpr const char* malformed="Invalid or incomplete garden file";
     int version=0;
     if(!tag(in,"GRAVITY_GARDEN")||!(in>>version)) return std::unexpected(malformed);
-    if(version!=1 && version!=formatVersion) return std::unexpected("Unsupported garden file version");
+    if(version<1 || version>formatVersion) return std::unexpected("Unsupported garden file version");
     std::string name;
     if(!tag(in,"NAME")) return std::unexpected(malformed);
     in>>std::ws;
@@ -116,11 +161,13 @@ std::expected<Header,std::string> readHeader(std::istream& in,std::string_view l
     return Header{std::move(name),version};
 }
 struct Parsed { std::string name; GardenRecord record; };
-std::expected<Parsed,std::string> parse(const std::string& data,std::string_view lookup) {
-    std::istringstream in(data);in.imbue(std::locale::classic());
+std::expected<Parsed,std::string> parse(std::string data,std::string_view lookup) {
+    const auto bytes=data.size();
+    std::istringstream in(std::move(data));in.imbue(std::locale::classic());
     auto malformed=[] {return std::unexpected<std::string>("Invalid or incomplete garden file");};
     auto header=readHeader(in,lookup);
     if(!header) return std::unexpected(header.error());
+    if(header->version<3 && bytes>legacyArchiveBytes) return std::unexpected("Legacy garden file exceeds size limit");
     Parsed parsed{std::move(header->name),{}};auto& r=parsed.record;
     int paused=0;
     if(!tag(in,"VIEW")||!(in>>r.center.x>>r.center.y>>r.zoom>>r.study>>r.originalStudy>>r.selected>>r.rate>>r.palette>>r.plantMass>>r.nextInk>>paused)
@@ -147,6 +194,16 @@ std::expected<Parsed,std::string> parse(const std::string& data,std::string_view
         r.baseline.emplace();r.baseline->reserve(static_cast<std::size_t>(baseline));
         for(int i=0;i<baseline;++i) {Body b;if(!readBody(in,b,header->version)) return malformed();r.baseline->push_back(b);}
     }
+    if(header->version>=3) {
+        int layers=0;
+        if(!tag(in,"LAYERS")||!(in>>layers)||layers<0||layers>static_cast<int>(maxFrozenLayers)) return malformed();
+        r.layers.reserve(static_cast<std::size_t>(layers));
+        for(int i=0;i<layers;++i) {
+            FrozenLayer layer;
+            if(!readLayer(in,layer)) return malformed();
+            r.layers.push_back(std::move(layer));
+        }
+    }
     if(!tag(in,"END")) return malformed();
     in>>std::ws;
     if(!in.eof()||!validRecord(r)) return malformed();
@@ -170,13 +227,14 @@ std::expected<Parsed,std::string> readFile(const fs::path& p,std::string_view lo
     std::string contents(static_cast<std::size_t>(*size),'\0');
     if(!input.read(contents.data(),static_cast<std::streamsize>(contents.size()))||input.get()!=std::char_traits<char>::eof()||input.bad())
         return std::unexpected("Garden file changed during reading");
-    return parse(contents,lookup);
+    return parse(std::move(contents),lookup);
 }
 // The catalogue reads only a fixed-size prefix of each regular archive. World
 // and trail validation is deferred until load, so opening the list never parses
 // the accumulated history of all saved gardens.
 std::expected<std::string,std::string> catalogueName(const fs::path& p,std::string_view lookup) {
-    if(auto size=archiveSize(p);!size) return std::unexpected(size.error());
+    const auto size=archiveSize(p);
+    if(!size) return std::unexpected(size.error());
     std::ifstream input(p,std::ios::binary);
     if(!input) return std::unexpected("Cannot open garden file");
     std::array<char,256> head{};
@@ -186,6 +244,7 @@ std::expected<std::string,std::string> catalogueName(const fs::path& p,std::stri
     in.imbue(std::locale::classic());
     auto header=readHeader(in,lookup);
     if(!header) return std::unexpected(header.error());
+    if(header->version<3 && *size>legacyArchiveBytes) return std::unexpected("Legacy garden file exceeds size limit");
     if(!tag(in,"VIEW")) return std::unexpected("Missing garden view data");
     return std::move(header->name);
 }
