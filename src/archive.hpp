@@ -1,6 +1,6 @@
 #pragma once
 
-#include "garden.hpp"
+#include "score.hpp"
 #include <expected>
 #include <filesystem>
 #include <string>
@@ -17,6 +17,8 @@ struct GardenRecord {
     unsigned nextInk=1;
     bool paused=false;
     FrozenLayers layers;
+    std::optional<Score> score;
+    Tick scoreTick=0; // Rebuild the transport (including stopped ink) by seeking here.
 };
 // Each world/plate with 24 long-exposure strokes fits beneath 10 MiB even
 // at maximum printed double precision. Legacy formats keep the original cap.

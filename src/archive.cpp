@@ -13,7 +13,7 @@ namespace gg {
 namespace {
 namespace fs=std::filesystem;
 constexpr auto extension=".garden";
-constexpr int formatVersion=3;
+constexpr int formatVersion=4;
 constexpr double coordinateLimit=1e12;
 constexpr double minZoom=.015,maxZoom=18;
 constexpr int paletteCount=4,rateCount=5;
@@ -63,13 +63,46 @@ bool validRecord(const GardenRecord& r) {
         for(const auto& trace:layer.traces)
             if(!std::ranges::all_of(trace.samples,validVector)) return false;
     }
-    return true;
+    return r.score ? r.scoreTick<=r.score->duration && validScore(*r.score) : r.scoreTick==0;
+}
+void writeStyle(std::ostream& out,const BodyStyle& s) {
+    out<<"STYLE "<<(s.customRgb?static_cast<int>(*s.customRgb):-1)<<' '<<s.width<<' '<<s.brightness<<' '<<s.opacity<<' '
+       <<static_cast<int>(s.showBody)<<' '<<static_cast<int>(s.showTrail)<<'\n';
 }
 void writeBody(std::ostream& out,const Body& b) {
     out<<"BODY "<<b.position.x<<' '<<b.position.y<<' '<<b.velocity.x<<' '<<b.velocity.y<<' '<<b.mass<<' '<<b.ink<<'\n';
-    const auto& s=b.style;
-    out<<"STYLE "<<(s.customRgb?static_cast<int>(*s.customRgb):-1)<<' '<<s.width<<' '<<s.brightness<<' '<<s.opacity<<' '
-       <<static_cast<int>(s.showBody)<<' '<<static_cast<int>(s.showTrail)<<'\n';
+    writeStyle(out,b.style);
+}
+
+// Stable textual event tags, independent of the C++ enum's numeric values.
+// Only the payload used by the event is part of the archive.
+void writeEvent(std::ostream& out,const ScoreEvent& e) {
+    out<<"EVENT "<<e.tick<<' '<<e.order<<' ';
+    switch(e.kind) {
+    case EventKind::create: out<<"CREATE "<<e.body<<'\n';writeBody(out,e.initial);return;
+    case EventKind::mass: out<<"MASS "<<e.body<<' '<<e.mass;break;
+    case EventKind::impulse: out<<"IMPULSE "<<e.body<<' '<<e.delta.x<<' '<<e.delta.y;break;
+    case EventKind::remove: out<<"REMOVE "<<e.body;break;
+    case EventKind::recordStart: out<<"RECORD_START";break;
+    case EventKind::recordStop: out<<"RECORD_STOP";break;
+    case EventKind::frame: out<<"FRAME "<<static_cast<int>(e.reference)<<' '<<e.body;break;
+    case EventKind::style: out<<"INK "<<e.body<<' '<<e.ink<<'\n';writeStyle(out,e.style);return;
+    case EventKind::freeze: out<<"FREEZE";break;
+    case EventKind::palette: out<<"PALETTE "<<e.palette;break;
+    }
+    out<<'\n';
+}
+void writeScore(std::ostream& out,const GardenRecord& record) {
+    if(!record.score) {out<<"SCORE 0\n";return;}
+    const auto& s=*record.score;
+    const auto& w=s.initial;
+    // The transport always resets to a fresh trace. Storing initial motion,
+    // frame, optics and the schedule fully specifies even a stopped take.
+    out<<"SCORE 1 "<<record.scoreTick<<' '<<s.duration<<' '<<s.palette<<' '
+       <<static_cast<int>(w.reference())<<' '<<(w.followed()?static_cast<int>(*w.followed()):-1)<<' '
+       <<static_cast<int>(w.longExposure())<<' '<<w.bodies().size()<<' '<<s.events.size()<<'\n';
+    for(const auto& body:w.bodies()) writeBody(out,body);
+    for(const auto& event:s.events) writeEvent(out,event);
 }
 void write(std::ostream& out,std::string_view name,const GardenRecord& r) {
     out.imbue(std::locale::classic());
@@ -97,6 +130,7 @@ void write(std::ostream& out,std::string_view name,const GardenRecord& r) {
             for(const auto point:trace.samples) out<<point.x<<' '<<point.y<<'\n';
         }
     }
+    writeScore(out,r);
     out<<"END\n";
 }
 bool tag(std::istream& in,std::string_view expected) {
@@ -104,19 +138,82 @@ bool tag(std::istream& in,std::string_view expected) {
     std::string value;in>>std::setw(32)>>value;
     return in&&value==expected;
 }
+// The formatted unsigned extractor accepts negative spellings modulo 2^N.
+// Stable IDs/order keys must not be silently reinterpreted in this way.
+bool readU32(std::istream& in,std::uint32_t& result) {
+    std::int64_t n;
+    if(!(in>>n) || n<0 || n>std::numeric_limits<std::uint32_t>::max()) return false;
+    result=static_cast<std::uint32_t>(n);
+    return true;
+}
+bool readStyle(std::istream& in,BodyStyle& style) {
+    int rgb=-1,showBody=0,showTrail=0;
+    if(!tag(in,"STYLE") || !(in>>rgb>>style.width>>style.brightness>>style.opacity>>showBody>>showTrail)
+       || rgb< -1 || rgb>static_cast<int>(BodyStyle::maxRgb)
+       || (showBody!=0 && showBody!=1) || (showTrail!=0 && showTrail!=1)) return false;
+    style.customRgb=rgb>=0?std::optional{static_cast<unsigned>(rgb)}:std::nullopt;
+    style.showBody=showBody!=0; style.showTrail=showTrail!=0;
+    return style.valid();
+}
 bool readBody(std::istream& in,Body& b,int version) {
-    if(!tag(in,"BODY") || !(in>>b.position.x>>b.position.y>>b.velocity.x>>b.velocity.y>>b.mass>>b.ink)) return false;
+    int ink;
+    if(!tag(in,"BODY") || !(in>>b.position.x>>b.position.y>>b.velocity.x>>b.velocity.y>>b.mass>>ink)
+       || ink<0 || ink>=static_cast<int>(inkCount)) return false;
+    b.ink=static_cast<unsigned>(ink);
     b.style={}; // v1 only stored the palette slot.
-    if(version>=2) {
-        auto& s=b.style;
-        int rgb=-1,showBody=0,showTrail=0;
-        if(!tag(in,"STYLE") || !(in>>rgb>>s.width>>s.brightness>>s.opacity>>showBody>>showTrail)
-           || rgb< -1 || rgb>static_cast<int>(BodyStyle::maxRgb)
-           || (showBody!=0 && showBody!=1) || (showTrail!=0 && showTrail!=1)) return false;
-        if(rgb>=0) s.customRgb=static_cast<unsigned>(rgb);
-        s.showBody=showBody!=0; s.showTrail=showTrail!=0;
+    return (version<2 || readStyle(in,b.style)) && validBody(b);
+}
+bool readEvent(std::istream& in,ScoreEvent& e) {
+    std::string kind;
+    if(!tag(in,"EVENT") || !readU32(in,e.tick) || !readU32(in,e.order) || !(in>>std::setw(20)>>kind)) return false;
+    if(kind=="CREATE") {
+        e.kind=EventKind::create;return readU32(in,e.body) && readBody(in,e.initial,formatVersion);
     }
-    return validBody(b);
+    if(kind=="MASS") {
+        e.kind=EventKind::mass;return readU32(in,e.body) && (in>>e.mass);
+    }
+    if(kind=="IMPULSE") {
+        e.kind=EventKind::impulse;return readU32(in,e.body) && (in>>e.delta.x>>e.delta.y) && validVector(e.delta);
+    }
+    if(kind=="REMOVE") {e.kind=EventKind::remove;return readU32(in,e.body);}
+    if(kind=="RECORD_START") {e.kind=EventKind::recordStart;return true;}
+    if(kind=="RECORD_STOP") {e.kind=EventKind::recordStop;return true;}
+    if(kind=="FRAME") {
+        int reference;
+        if(!(in>>reference) || reference<0 || reference>2 || !readU32(in,e.body)) return false;
+        e.kind=EventKind::frame;e.reference=static_cast<Reference>(reference);return true;
+    }
+    if(kind=="INK") {
+        int ink;
+        if(!readU32(in,e.body) || !(in>>ink) || ink<0 || ink>=static_cast<int>(inkCount)) return false;
+        e.kind=EventKind::style;e.ink=static_cast<unsigned>(ink);return readStyle(in,e.style);
+    }
+    if(kind=="FREEZE") {e.kind=EventKind::freeze;return true;}
+    if(kind=="PALETTE") {e.kind=EventKind::palette;return static_cast<bool>(in>>e.palette);}
+    return false;
+}
+bool readScore(std::istream& in,GardenRecord& record) {
+    int present=0;
+    if(!tag(in,"SCORE") || !(in>>present) || (present!=0 && present!=1)) return false;
+    if(!present) return true;
+    auto& score=record.score.emplace();
+    int reference,follow,exposure,bodies,events;
+    if(!readU32(in,record.scoreTick) || !readU32(in,score.duration) ||
+       !(in>>score.palette>>reference>>follow>>exposure>>bodies>>events) ||
+       record.scoreTick>score.duration || score.duration>maxScoreTicks ||
+       score.palette<0 || score.palette>=paletteCount || reference<0 || reference>2 ||
+       (exposure!=0 && exposure!=1) || bodies<0 || bodies>static_cast<int>(maxBodies) ||
+       events<0 || events>static_cast<int>(maxScoreEvents)) return false;
+    const auto ref=static_cast<Reference>(reference);
+    if(ref==Reference::following ? (follow<0 || follow>=bodies) : follow!=-1) return false;
+    score.initial.setExposure(exposure!=0);
+    for(int i=0;i<bodies;++i) {
+        Body b;if(!readBody(in,b,formatVersion) || !score.initial.add(b)) return false;
+    }
+    if(!score.initial.setReference(ref,follow<0?0:static_cast<std::size_t>(follow))) return false;
+    score.events.reserve(static_cast<std::size_t>(events));
+    for(int i=0;i<events;++i) if(!readEvent(in,score.events.emplace_back())) return false;
+    return true; // validRecord validates schedule semantics after parsing.
 }
 bool readLayer(std::istream& in,FrozenLayer& layer) {
     int exposure=0,reference=0,visible=0,count=0;
@@ -204,6 +301,7 @@ std::expected<Parsed,std::string> parse(std::string data,std::string_view lookup
             r.layers.push_back(std::move(layer));
         }
     }
+    if(header->version>=4 && !readScore(in,r)) return malformed();
     if(!tag(in,"END")) return malformed();
     in>>std::ws;
     if(!in.eof()||!validRecord(r)) return malformed();

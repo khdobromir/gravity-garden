@@ -85,7 +85,7 @@ void roundtrip(const fs::path& dir) {
     }
     require(r.layers==loaded->layers,"frozen layers remain independent during continuation");
     const auto before=readFixture(*path);
-    require(before.starts_with("GRAVITY_GARDEN 3\n"),"new archives identify their format");
+    require(before.starts_with("GRAVITY_GARDEN 4\n") && before.ends_with("SCORE 0\nEND\n") && !loaded->score && !loaded->scoreTick,"new archives identify their format");
     require(!saveGarden(dir,"my garden",GardenRecord{}),"case-insensitive collision never overwrites");
     require(readFixture(*path)==before,"existing file unchanged after duplicate save");
     GardenRecord empty;empty.study=-1;empty.baseline.emplace();empty.world.setReference(Reference::barycentric);
@@ -119,12 +119,12 @@ void styleVersions(const fs::path& dir) {
             legacy->world.followed()==0 && legacy->world.phase()==5 && legacy->world.trail(0).size()==2,
             "legacy palette slots keep default width, brightness, opacity and visibility in both snapshots");
     require(legacy->layers.empty(),"v1 has no layers");
-    require(saveGarden(dir,"Modern",*legacy).has_value(),"legacy record can be resaved as v3");
+    require(saveGarden(dir,"Modern",*legacy).has_value(),"legacy record can be resaved as v4");
     auto modern=loadGarden(dir,"Modern");require(modern.has_value(),"upgraded archive opens");
     sameWorld(modern->world,legacy->world);
     require(modern->baseline==legacy->baseline,"upgraded checkpoint equals legacy checkpoint");
     const auto names=listGardens(dir);
-    require(names && *names==std::vector<std::string>{"Legacy","Modern"},"catalogue lists v1 and v3");
+    require(names && *names==std::vector<std::string>{"Legacy","Modern"},"catalogue lists v1 and v4");
 
     auto bytes=readFixture(dir/"modern.garden");
     const std::string normal="STYLE -1 1 1 1 1 1";
@@ -134,7 +134,7 @@ void styleVersions(const fs::path& dir) {
                               "STYLE 0 3.01 1 1 1 1","STYLE -1 1 .24 1 1 1","STYLE -1 1 nan 1 1 1",
                               "STYLE -1 1 1 1.01 1 1","STYLE -1 1 1 1 2 1","STYLE -1 1 1 1 1 -1"}) {
             auto bad=bytes;bad.replace(offset,normal.size(),replacement);
-            writeFixture(dir/"modern.garden",bad);require(!loadGarden(dir,"Modern"),"invalid or missing v3 style rejected");
+            writeFixture(dir/"modern.garden",bad);require(!loadGarden(dir,"Modern"),"invalid or missing style rejected");
         }
     }
     const std::string v2="GRAVITY_GARDEN 2\nNAME \"Second\"\nVIEW 0 0 1 -1 0 0 2 2 1 1 1\n"
@@ -146,13 +146,13 @@ void styleVersions(const fs::path& dir) {
         second->world.bodies()[0].style==BodyStyle{0xffffff,3,.25,.3,false,true} &&
         second->baseline->at(0).style==BodyStyle{std::nullopt,.5,2,1,true,false},
         "independent v2 fixture migrates both body styles without inventing layers");
-    require(saveGarden(dir,"Second upgraded",*second).has_value(),"upgrade v2 to v3");
+    require(saveGarden(dir,"Second upgraded",*second).has_value(),"upgrade v2 to v4");
     auto upgraded=loadGarden(dir,"Second upgraded");
     require(upgraded && upgraded->layers.empty() && upgraded->baseline==second->baseline,"upgraded v2 checkpoint and absent layers");
     sameWorld(second->world,upgraded->world);
     auto allVersions=listGardens(dir);
     require(allVersions && *allVersions==std::vector<std::string>{"Legacy","Modern","Second","Second upgraded"},
-            "catalogue handles all three versions");
+            "catalogue handles v1, v2 and v4");
     fs::resize_file(dir/"second.garden",legacyArchiveBytes+1);
     require(!loadGarden(dir,"Second"),"legacy 10 MiB size cap retained on load");
     allVersions=listGardens(dir);require(allVersions && allVersions->size()==3,"legacy size cap retained in catalogue");
@@ -168,7 +168,7 @@ void layerVersions(const fs::path& dir) {
     writeFixture(path,v3);
     auto original=loadGarden(dir,"Layered");
     const FrozenLayer expected{{{{{0,0},{2,-1}},42,1.5,2,.3}},false,Reference::following,true,.8};
-    require(original && original->layers==FrozenLayers{expected},"independently authored v3 layer-only scene");
+    require(original && !original->score && !original->scoreTick && original->layers==FrozenLayers{expected},"independently authored v3 layer-only scene");
     const auto altered=[&](std::string_view from,std::string_view to) {
         auto text=v3;const auto where=text.find(from);require(where!=std::string::npos,"fixture target exists");
         text.replace(where,from.size(),to);return text;
@@ -201,6 +201,83 @@ void layerVersions(const fs::path& dir) {
     original->layers.resize(1);
     original->layers[0].traces[0].samples[0].x=1e13;
     require(!saveGarden(dir,"Out of bounds",*original),"frozen point outside archive coordinates rejected");
+}
+void scoreRoundtrip(const fs::path& dir) {
+    // Includes every opcode, out-of-order input, tie order, stable IDs past
+    // deletion, a stopped preview and a later freeze of that stopped ink.
+    Score s;s.duration=100;s.palette=2;
+    require(s.initial.add({{-2,1},{.2,0},4,0}) && s.initial.add({{5,-1},{0,1.3},2,1}),"score seed bodies");
+    s.initial.setExposure(true);s.initial.setReference(Reference::following,1);
+    auto add=[&](Tick tick,EventKind kind,BodyId body=0)->ScoreEvent& {
+        return s.events.emplace_back(ScoreEvent{tick,nextEventOrder(s),kind,body});
+    };
+    add(0,EventKind::palette).palette=3;
+    add(6,EventKind::create,9).initial={{-7,1},{1,0},.8,5,{0x0012fe,.85,1.12,.8,false,true}};
+    add(16,EventKind::remove,1);
+    add(24,EventKind::mass,2).mass=3.123456789012345;
+    add(24,EventKind::impulse,9).delta={.125,-.3125};
+    auto& style=add(28,EventKind::style,9);
+    style.ink=3;style.style={0,.5,2,.75,false,true};
+    add(32,EventKind::freeze);
+    add(32,EventKind::frame,9).reference=Reference::following;
+    add(55,EventKind::recordStop);
+    add(65,EventKind::freeze);
+    add(72,EventKind::recordStart);
+    add(90,EventKind::impulse,1).delta={1,0}; // original body is gone
+    std::ranges::reverse(s.events);
+    ScorePlayer original;require(original.seek(s,60),"construct stopped score preview");
+    require(!original.recording() && original.stoppedInk() && original.layers().size()==1,"stopped plate distinct from frozen layers");
+    GardenRecord r;r.score=s;r.scoreTick=60;r.world=original.world();r.layers=original.layers();
+    r.rate=3;r.palette=original.palette();r.paused=true;
+    auto path=saveGarden(dir,"Weave",r);require(path.has_value(),path?"":path.error());
+    auto restored=loadGarden(dir,"Weave");
+    require(restored && restored->score && restored->scoreTick==60 && restored->paused && restored->rate==3,"score cursor and editor metadata");
+    require(restored->score->events==s.events && restored->score->duration==s.duration && restored->score->palette==s.palette,
+            "all typed events, tie IDs, payloads and schedule roundtrip");
+    sameWorld(restored->score->initial,s.initial);
+    sameWorld(restored->world,r.world);
+    require(restored->layers==r.layers,"ordinary visible snapshot preserved alongside score");
+    ScorePlayer replay;require(replay.seek(*restored->score,restored->scoreTick),"reconstruct saved score cursor");
+    auto samePlayer=[&] {
+        sameWorld(original.world(),replay.world());
+        require(std::ranges::equal(original.ids(),replay.ids()) && original.palette()==replay.palette()
+                && original.layers()==replay.layers() && original.stoppedInk()==replay.stoppedInk()
+                && original.recording()==replay.recording() && original.tick()==replay.tick()
+                && std::ranges::equal(original.eventResults(),replay.eventResults()), "exact restored transport, ink buffers and event statuses");
+    };
+    samePlayer();
+    require(std::ranges::equal(replay.ids(),std::array<BodyId,2>{2,9}),"stable identities after deletion");
+    require(replay.seek(*restored->score,restored->scoreTick),"seeking same save does not append plates");samePlayer();
+    require(original.advance(40) && replay.advance(40),"continue original and restored score");
+    samePlayer();
+    require(replay.layers().size()==2 && !replay.stoppedInk() && replay.eventResults().back()==EventResult::missingBody,
+            "freeze stopped ink once; removed target skipped rather than redirected");
+
+    const auto valid=readFixture(*path);
+    auto reject=[&](std::string_view from,std::string_view to){
+        auto bad=valid;const auto where=bad.find(from);require(where!=std::string::npos,"score fixture target exists");
+        bad.replace(where,from.size(),to);writeFixture(*path,bad);require(!loadGarden(dir,"Weave"),"invalid score rejected");
+    };
+    const std::string header="SCORE 1 60 100 2 2 1 1 2 12";
+    for(auto invalid:{"SCORE 0","SCORE 2","SCORE 1 101 100 2 2 1 1 2 12","SCORE 1 -1 100 2 2 1 1 2 12",
+        "SCORE 1 60 57601 2 2 1 1 2 12","SCORE 1 60 100 4 2 1 1 2 12","SCORE 1 60 100 2 7 1 1 2 12",
+        "SCORE 1 60 100 2 2 2 1 2 12","SCORE 1 60 100 2 1 1 1 2 12","SCORE 1 60 100 2 2 1 2 2 12",
+        "SCORE 1 60 100 2 2 1 1 25 12","SCORE 1 60 100 2 2 1 1 2 257","SCORE 1 60 100 2 2 1 1 2 -1"})
+        reject(header,invalid);
+    reject("EVENT 6 2 CREATE 9","EVENT 6 2 CREATE 1");
+    reject("EVENT 16 3 REMOVE 1","EVENT 16 3 REMOVE -1");
+    reject("EVENT 16 3 REMOVE 1","EVENT 16 3 REMOVE 4294967296");
+    reject("EVENT 24 4 MASS 2","EVENT 24 3 MASS 2");
+    reject("EVENT 24 4 MASS 2","EVENT 101 4 MASS 2");
+    reject("EVENT 24 4 MASS 2","EVENT 24 -1 MASS 2");
+    reject("EVENT 24 4 MASS 2","EVENT 24 4 MASS 0");
+    reject("IMPULSE 9 0.125 -0.3125","IMPULSE 9 0.125 1e13");
+    reject("FRAME 2 9","FRAME 7 9");reject("FRAME 2 9","FRAME 2 0");
+    reject("INK 9 3","INK 9 -1");reject("PALETTE 3","PALETTE 4");
+    reject("RECORD_START","UNKNOWN");reject("FREEZE","FREEZE -1");
+    reject("GRAVITY_GARDEN 4","GRAVITY_GARDEN 5");
+    r.scoreTick=101;require(!saveGarden(dir,"Bad score",r),"out-of-range cursor refused on save");
+    r.score.reset();require(!saveGarden(dir,"No score",r),"cursor cannot exist without a score");
 }
 void maximumLayers(const fs::path& dir) {
     GardenRecord r;r.world.setExposure(true);
@@ -310,6 +387,6 @@ void trailRestoreValidation() {
 int main() {
     Sandbox sandbox;
     const auto dir=sandbox.path/"gardens";
-    roundtrip(dir);styleVersions(dir/"versions");layerVersions(dir/"layer-versions");maximumLayers(dir/"maximum");malformed(dir);namesAndPublication(dir);trailRestoreValidation();
-    std::cout<<"passed: exact styled layered archive roundtrip, v1/v2 compatibility, continuation, malformed and oversized files, safe paths, sorted listing, no-clobber saves/exports and atomic trail validation\n";
+    roundtrip(dir);styleVersions(dir/"versions");layerVersions(dir/"layer-versions");scoreRoundtrip(dir/"scores");maximumLayers(dir/"maximum");malformed(dir);namesAndPublication(dir);trailRestoreValidation();
+    std::cout<<"passed: exact styled layered archive roundtrip, v1/v2/v3 compatibility, exact score replay at saved cursor, continuation, malformed and oversized files, safe paths, sorted listing, no-clobber saves/exports and atomic trail validation\n";
 }
