@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -26,17 +27,22 @@ struct Body {
 
 inline constexpr double gravity=6.0, softening=0.65, dt=1.0/240.0;
 inline constexpr double minMass=0.05, maxMass=512.0;
-inline constexpr std::size_t maxBodies=24, trailCapacity=960;
+inline constexpr std::size_t maxBodies=24, trailCapacity=960, longTrailCapacity=5760;
+inline constexpr int predictionSteps=960, predictionStride=16;
+
+enum class Reference { inertial, barycentric, following };
 
 class Trail {
     std::vector<Vec> samples_;
-    std::size_t first_{};
+    std::size_t first_{}, capacity_=trailCapacity;
 public:
+    explicit Trail(bool longer=false): capacity_(longer?longTrailCapacity:trailCapacity) {}
     void append(Vec p);
+    void setExposure(bool longer);
     void clear() { samples_.clear(); first_=0; }
     [[nodiscard]] std::size_t size() const { return samples_.size(); }
     [[nodiscard]] Vec operator[](std::size_t i) const {
-        return samples_[(first_+i)%trailCapacity];
+        return samples_[(first_+i)%capacity_];
     }
 };
 
@@ -44,9 +50,22 @@ class World {
     std::vector<Body> bodies_;
     std::vector<Trail> trails_;
     unsigned phase_{};
+    Reference reference_=Reference::inertial;
+    std::optional<std::size_t> followed_;
+    bool longExposure_{};
 public:
     [[nodiscard]] std::span<const Body> bodies() const { return bodies_; }
     [[nodiscard]] const Trail& trail(std::size_t i) const { return trails_.at(i); }
+    [[nodiscard]] Reference reference() const { return reference_; }
+    [[nodiscard]] std::optional<std::size_t> followed() const { return followed_; }
+    [[nodiscard]] bool longExposure() const { return longExposure_; }
+    [[nodiscard]] Vec origin() const;
+    [[nodiscard]] Vec relative(Vec world) const { return world-origin(); }
+    bool setReference(Reference reference, std::size_t body=0);
+    void setExposure(bool longer);
+    void clearTraces();
+    // Hypothetical initial conditions, integrated without copying the live trails.
+    [[nodiscard]] std::vector<Vec> predict(Body b, std::optional<std::size_t> replace=std::nullopt) const;
     bool add(Body b);
     bool edit(std::size_t i, Body b);
     void remove(std::size_t i);
@@ -64,6 +83,6 @@ public:
     void reset() { remainder_=0; }
 };
 
-inline constexpr std::array<const char*,3> titles{"Corolla", "Doublet", "Figure eight"};
+inline constexpr std::array<const char*,5> titles{"Corolla", "Doublet", "Figure eight", "Saturnalia", "Epicycle"};
 World specimen(int index); // Includes a physically integrated lead-in for the first frame.
 } // namespace gg

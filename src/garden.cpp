@@ -22,54 +22,140 @@ Array accelerations(std::span<const Body> bodies, const Array& positions) {
     }
     return a;
 }
+Vec referenceOrigin(std::span<const Body> bodies, Reference reference,
+                    std::optional<std::size_t> followed) {
+    if(reference==Reference::following && followed && *followed<bodies.size())
+        return bodies[*followed].position;
+    if(reference!=Reference::barycentric || bodies.empty()) return {};
+    double total=0;
+    for(auto b:bodies) total+=b.mass;
+    Vec center{};
+    for(auto b:bodies) center=center+b.position*(b.mass/total);
+    return center;
+}
+// Integrate a bounded body span; validate all bodies before committing the step.
+bool integrate(std::span<Body> bodies) {
+    Array pos{},vel{};
+    for (std::size_t i=0; i<bodies.size(); ++i) pos[i]=bodies[i].position;
+    const auto a=accelerations(bodies,pos);
+    for (std::size_t i=0; i<bodies.size(); ++i) {
+        vel[i]=bodies[i].velocity+a[i]*(0.5*dt);
+        pos[i]=pos[i]+vel[i]*dt;
+    }
+    const auto next=accelerations(bodies,pos);
+    for (std::size_t i=0; i<bodies.size(); ++i) {
+        vel[i]=vel[i]+next[i]*(0.5*dt);
+        if (!finite(pos[i]) || !finite(vel[i])) return false;
+    }
+    for (std::size_t i=0; i<bodies.size(); ++i) {
+        bodies[i].position=pos[i]; bodies[i].velocity=vel[i];
+    }
+    return true;
+}
 }
 void Trail::append(Vec p) {
-    if (samples_.empty()) samples_.reserve(trailCapacity);
-    if (samples_.size()<trailCapacity) samples_.push_back(p);
-    else { samples_[first_]=p; first_=(first_+1)%trailCapacity; }
+    if (samples_.empty()) samples_.reserve(capacity_);
+    if (samples_.size()<capacity_) samples_.push_back(p);
+    else { samples_[first_]=p; first_=(first_+1)%capacity_; }
+}
+void Trail::setExposure(bool longer) {
+    const auto cap=longer?longTrailCapacity:trailCapacity;
+    if(cap==capacity_) return;
+    std::vector<Vec> ordered;
+    ordered.reserve(cap);
+    const auto keep=std::min(cap,size());
+    for(std::size_t j=size()-keep; j<size(); ++j) ordered.push_back((*this)[j]);
+    samples_=std::move(ordered); first_=0; capacity_=cap;
+}
+Vec World::origin() const { return referenceOrigin(bodies_,reference_,followed_); }
+bool World::setReference(Reference reference, std::size_t body) {
+    if(reference==Reference::following && body>=bodies_.size()) return false;
+    const auto follow=reference==Reference::following?std::optional{body}:std::nullopt;
+    if(reference==reference_ && follow==followed_) return true;
+    reference_=reference; followed_=follow;
+    clearTraces();
+    return true;
+}
+void World::setExposure(bool longer) {
+    if(longExposure_==longer) return;
+    for(auto& trace:trails_) trace.setExposure(longer);
+    longExposure_=longer;
+}
+void World::clearTraces() {
+    const auto center=origin();
+    phase_=0;
+    for(std::size_t i=0; i<trails_.size(); ++i) {
+        trails_[i].clear();
+        trails_[i].append(bodies_[i].position-center);
+    }
 }
 bool World::add(Body b) {
     if (bodies_.size()==maxBodies || !valid(b)) return false;
     bodies_.push_back(b);
-    trails_.emplace_back();
-    trails_.back().append(b.position);
+    trails_.emplace_back(longExposure_);
+    if(reference_==Reference::barycentric) clearTraces();
+    else trails_.back().append(relative(b.position));
     return true;
 }
 bool World::edit(std::size_t i, Body b) {
     if (i>=bodies_.size() || !valid(b)) return false;
-    if (b.position!=bodies_[i].position) {
-        trails_[i].clear();
-        trails_[i].append(b.position);
-    }
+    const auto old=bodies_[i];
     bodies_[i]=b;
+    if((reference_==Reference::barycentric && (old.mass!=b.mass || old.position!=b.position))
+        || (followed_==i && old.position!=b.position)) clearTraces();
+    else if (old.position!=b.position) {
+        trails_[i].clear();
+        trails_[i].append(relative(b.position));
+    }
     return true;
 }
 void World::remove(std::size_t i) {
     if (i>=bodies_.size()) return;
     bodies_.erase(bodies_.begin()+static_cast<std::ptrdiff_t>(i));
     trails_.erase(trails_.begin()+static_cast<std::ptrdiff_t>(i));
+    if(followed_==i) { reference_=Reference::inertial; followed_.reset(); clearTraces(); }
+    else {
+        if(followed_ && *followed_>i) --*followed_;
+        if(reference_==Reference::barycentric) clearTraces();
+    }
 }
-void World::clear() { bodies_.clear(); trails_.clear(); phase_=0; }
+void World::clear() {
+    bodies_.clear(); trails_.clear(); phase_=0;
+    if(reference_==Reference::following) { reference_=Reference::inertial; followed_.reset(); }
+}
 bool World::step() {
-    Array pos{},vel{};
-    for (std::size_t i=0; i<bodies_.size(); ++i) pos[i]=bodies_[i].position;
-    const auto a=accelerations(bodies_,pos);
-    for (std::size_t i=0; i<bodies_.size(); ++i) {
-        vel[i]=bodies_[i].velocity+a[i]*(0.5*dt);
-        pos[i]=pos[i]+vel[i]*dt;
-    }
-    const auto next=accelerations(bodies_,pos);
-    for (std::size_t i=0; i<bodies_.size(); ++i) {
-        vel[i]=vel[i]+next[i]*(0.5*dt);
-        if (!finite(pos[i]) || !finite(vel[i])) return false;
-    }
-    phase_=(phase_+1)%8; // 30 world-space samples per simulated second.
-    for (std::size_t i=0; i<bodies_.size(); ++i) {
-        bodies_[i].position=pos[i]; bodies_[i].velocity=vel[i];
-        if (!phase_) trails_[i].append(pos[i]);
+    if(!integrate(bodies_)) return false;
+    phase_=(phase_+1)%8; // 30 relative samples per simulated second.
+    if(!phase_) {
+        const auto center=origin();
+        for(std::size_t i=0; i<bodies_.size(); ++i)
+            trails_[i].append(bodies_[i].position-center);
     }
     return true;
 }
+std::vector<Vec> World::predict(Body b, std::optional<std::size_t> replace) const {
+    if(!valid(b) || (replace?*replace>=bodies_.size():bodies_.size()==maxBodies)) return {};
+    std::array<Body,maxBodies> copy{};
+    std::ranges::copy(bodies_,copy.begin());
+    const auto target=replace.value_or(bodies_.size());
+    copy[target]=b;
+    std::span<Body> simulated(copy.data(),bodies_.size()+(replace?0:1));
+    std::vector<Vec> points;
+    points.reserve(predictionSteps/predictionStride+1);
+    auto sample=[&] {
+        const Vec p=simulated[target].position-referenceOrigin(simulated,reference_,followed_);
+        if(!finite(p)) return false;
+        points.push_back(p);
+        return true;
+    };
+    if(!sample()) return points;
+    for(int tick=1; tick<=predictionSteps; ++tick) {
+        if(!integrate(simulated)) break;
+        if(tick%predictionStride==0 && !sample()) break;
+    }
+    return points;
+}
+
 double World::energy() const {
     double e=0;
     for (std::size_t i=0; i<bodies_.size(); ++i) {
@@ -107,6 +193,33 @@ World specimen(int index) {
         Vec v={0.466203685*speed,0.432365730*speed};
         w.add({p,v,m,1}); w.add({p*-1,v,m,3}); w.add({{},v*-2,m,4});
         prelude=3500;
+    } else if(index==3) {
+        // A layered belt, with alternating hues and slightly offset orbital radii.
+        constexpr double primary=320;
+        w.add({{},{},primary,0});
+        for(int i=0;i<15;++i) {
+            const double angle=2*std::numbers::pi*i/15;
+            const Vec radial{std::cos(angle),std::sin(angle)};
+            const double r=17+1.25*i;
+            const double speed=std::sqrt(gravity*primary*r*r/std::pow(r*r+softening*softening,1.5));
+            w.add({radial*r,{-radial.y*speed,radial.x*speed},0.05,static_cast<unsigned>(1+i%5)});
+        }
+        prelude=6000;
+    } else if(index==4) {
+        // A star with a massive planet and a moon, plus a counterpoint inner orbit.
+        constexpr double primary=300, planet=22, radius=30, moonRadius=3.1;
+        const double orbital=std::sqrt(gravity*(primary+planet)*radius*radius/
+            std::pow(radius*radius+softening*softening,1.5));
+        const double moonSpeed=std::sqrt(gravity*planet*moonRadius*moonRadius/
+            std::pow(moonRadius*moonRadius+softening*softening,1.5));
+        w.add({{-radius*planet/(primary+planet),0},{0,-orbital*planet/(primary+planet)},primary,0});
+        const double x=radius*primary/(primary+planet),v=orbital*primary/(primary+planet);
+        w.add({{x,0},{0,v},planet,2});
+        w.add({{x+moonRadius,0},{0,v+moonSpeed},0.05,1});
+        const double r=13;
+        w.add({{-r-radius*planet/(primary+planet),0},
+               {0,-orbital*planet/(primary+planet)-std::sqrt(gravity*primary*r*r/std::pow(r*r+softening*softening,1.5))},0.05,4});
+        prelude=7000;
     } else {
         // Tilted eccentric ellipses: the star at their common focus is the ink well.
         w.add({{},{},320,0});

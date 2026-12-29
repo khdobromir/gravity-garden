@@ -74,9 +74,81 @@ void bounds() {
     for(int i=0;i<2003;++i) t.append({static_cast<double>(i),0});
     require(t.size()==trailCapacity && t[0].x==2003-trailCapacity && t[t.size()-1].x==2002,"ordered bounded trace");
 }
+void references() {
+    World w;
+    w.add({{-8,0},{4,-2},2,0}); w.add({{8,0},{4,2},6,1});
+    require(w.setReference(Reference::barycentric),"enter barycentric frame");
+    require(w.origin()==Vec{4,0} && w.trail(0)[0]==Vec{-12,0},"weighted origin at start");
+    const Vec past=w.trail(0)[0];
+    for(int j=0;j<8;++j) require(w.step(),"advance barycentric sample");
+    require(w.trail(0).size()==2 && w.trail(0)[0]==past, "stored historical frame sample");
+    require(w.trail(0)[1]==w.relative(w.bodies()[0].position),"current sample uses current origin");
+    require(std::hypot(w.origin().x-4-4*8*dt,w.origin().y-8*dt)<1e-12,"weighted origin drifts with center of mass velocity");
+    require(w.setReference(Reference::following,1),"follow body");
+    require(w.trail(1).size()==1 && w.trail(1)[0]==Vec{},"following body origin and history reset");
+    require(!w.setReference(Reference::following,3) && w.followed()==1,"invalid follow preserves existing selection");
+    for(int j=0;j<16;++j) require(w.step(),"advance following frame");
+    require(w.trail(1).size()==3 && w.trail(1)[2]==Vec{},"followed trace stays at origin");
+    require(w.trail(0)[2]==w.relative(w.bodies()[0].position),"other trace in following frame");
+    w.remove(0); require(w.followed()==0 && w.trail(0).size()==3,"followed body survives index change");
+    w.add({{2,3},{},1,2}); auto b=w.bodies()[0]; b.position=b.position+Vec{2,1};
+    require(w.edit(0,b) && w.trail(1).size()==1,"moving followed body resets all histories");
+    w.remove(0); require(w.reference()==Reference::inertial && !w.followed() && w.trail(0).size()==1,"remove followed body falls back and clears history");
+    require(w.trail(0)[0]==w.bodies()[0].position,"fallback stores inertial sample");
+    w.setReference(Reference::barycentric);
+    w.add({{}, {},2,1});
+    for(int j=0;j<8;++j) require(w.step(),"barycentric history after add");
+    b=w.bodies()[1]; b.mass=3;
+    require(w.edit(1,b) && w.trail(0).size()==1 && w.trail(1).size()==1,"barycenter shift from mass edit clears all histories");
+    w.clear(); require(w.origin()==Vec{} && !w.followed(),"empty frame has zero origin");
+}
+void exposure() {
+    Trail t;
+    for(std::size_t j=0;j<trailCapacity+10;++j) t.append({static_cast<double>(j),0});
+    t.setExposure(true);
+    require(t.size()==trailCapacity && t[0].x==10,"extend wrapped fading trail without losing samples");
+    for(std::size_t j=trailCapacity+10;j<longTrailCapacity+100;++j) t.append({static_cast<double>(j),0});
+    require(t.size()==longTrailCapacity && t[0].x==100 && t[t.size()-1].x==longTrailCapacity+99,"long exposure bounded and chronological");
+    t.setExposure(false);
+    require(t.size()==trailCapacity && t[0].x==longTrailCapacity+100-trailCapacity && t[t.size()-1].x==longTrailCapacity+99,"shrink keeps newest points");
+    World w;
+    w.setExposure(true); w.add({{},{1,0},1,0});
+    for(std::size_t j=0;j<(longTrailCapacity+5)*8;++j) require(w.step(),"long exposure world step");
+    require(w.longExposure() && w.trail(0).size()==longTrailCapacity,"new body inherits long exposure");
+    w.clearTraces(); require(w.trail(0).size()==1 && w.trail(0)[0]==w.bodies()[0].position,"clear drawing keeps body state");
+    w.setExposure(false); require(!w.longExposure(),"return to fading mode");
+}
+void prediction() {
+    World w=binary(); w.setReference(Reference::following,0); w.setExposure(true);
+    const auto old=w.bodies()[1]; auto changed=old; changed.velocity=changed.velocity+Vec{0.25,-0.4};
+    const auto before=w.trail(1)[0];
+    auto path=w.predict(changed,1);
+    require(path.size()==predictionSteps/predictionStride+1,"bounded preview horizon");
+    require(w.bodies()[1]==old && w.trail(1).size()==1 && w.trail(1)[0]==before,"prediction does not mutate live state");
+    auto copy=w; require(copy.edit(1,changed),"apply hypothetical edit in copy");
+    require(path[0]==copy.relative(changed.position),"prediction includes start");
+    for(int tick=1;tick<=predictionSteps;++tick) {
+        require(copy.step(),"actual edited integration");
+        if(tick%predictionStride==0) require(path[tick/predictionStride]==copy.relative(copy.bodies()[1].position),"predict exactly matches edit integration in moving frame");
+    }
+    w.setReference(Reference::barycentric);
+    const Body planted{{15,4},{-2,3},0.1,4}; path=w.predict(planted);
+    require(!path.empty() && w.bodies().size()==2,"preview hypothetical planting without mutating body count");
+    copy=w; require(copy.add(planted),"actual plant in copy");
+    require(path[0]==copy.relative(planted.position),"hypothetical plant recalculates weighted origin");
+    for(int tick=1;tick<=predictionSteps;++tick) {
+        require(copy.step(),"actual plant integration");
+        if(tick%predictionStride==0) require(path[tick/predictionStride]==copy.relative(copy.bodies().back().position),"predict exactly matches plant integration in barycentric frame");
+    }
+    require(w.predict(planted,99).empty(),"reject invalid preview replacement");
+    require(w.predict({{},{},-1,0}).empty(),"reject invalid preview mass");
+    while(w.bodies().size()<maxBodies) require(w.add(planted),"fill world for preview cap");
+    require(w.predict(planted).empty(),"preview respects body cap");
+}
+
 }
 int main() {
-    orbit();symmetry();clocks();bounds();
-    for(int i=0;i<3;++i){auto w=specimen(i);require(!w.bodies().empty() && std::isfinite(w.energy()),"valid curated study");}
-    std::cout<<"passed: symmetry, fixed-step timing, close encounters, bounds, trail continuity and presets\n";
+    orbit();symmetry();clocks();bounds();references();exposure();prediction();
+    for(std::size_t i=0;i<titles.size();++i){auto w=specimen(static_cast<int>(i));require(!w.bodies().empty() && std::isfinite(w.energy()),"valid curated study"); for(auto b:w.bodies()) require(std::hypot(b.position.x,b.position.y)<75,"curated study kept within canvas at launch");}
+    std::cout<<"passed: symmetry, fixed-step timing, close encounters, bounds, moving frames, exposure, prediction and presets\n";
 }
