@@ -1,4 +1,5 @@
 #include "canvas.hpp"
+#include "score_demos.hpp"
 #include <rlgl.h>
 #include <array>
 #include <cstdint>
@@ -121,6 +122,7 @@ Rectangle modeButton(bool challenge=false) {
 }
 Rectangle archiveButton() {return {logicalWidth()*0.5f+25,43,111,29};}
 Rectangle layersButton() {return {logicalWidth()-margin-348,logicalHeight()-50,84,28};}
+Rectangle scoreButton() {return {logicalWidth()-margin-438,logicalHeight()-50,84,28};}
 Rectangle challengeButton(int i) {
     constexpr std::array<float,7> widths{120,84,66,100,95,89,113};
     float x=margin;
@@ -375,6 +377,7 @@ Action hudHit(Vector2 p) {
     if(CheckCollisionPointRec(logical(p),modeButton())) return Action::catalog;
     if(CheckCollisionPointRec(logical(p),archiveButton())) return Action::archive;
     if(CheckCollisionPointRec(logical(p),layersButton())) return Action::layers;
+    if(CheckCollisionPointRec(logical(p),scoreButton())) return Action::score;
     constexpr std::array actions{Action::pause,Action::speed,Action::help,Action::star,Action::planet,
         Action::fit,Action::restore,Action::palette,Action::frame,Action::exposure,Action::next,Action::erase};
     for(std::size_t i=0;i<actions.size();++i)
@@ -418,7 +421,8 @@ void drawHud(const Hud& s) {
     std::snprintf(info,sizeof(info),"%s  /  MASS %.3g",s.selected<0?(s.mass>=40?"STAR":"PLANET"):"SELECTED",s.mass);
     label(info,x+17,h-49,17,paper,0.8f);
     clippedLabel(!*s.message?(s.selected<0?"Drag empty space to launch":"V-drag velocity / Shift-drag move"):s.message,
-        x+17,h-29,layersButton().x-x-29,16,middle);
+        x+17,h-29,scoreButton().x-x-29,16,middle);
+    control(scoreButton(),"Score [Y]",accent);
     control(layersButton(),"Layers [Z]",s.layersOpen||s.frozenCount?accent:middle,s.layersOpen);
     badge(0,s.paused?"Resume":"Pause"); badge(1,"Speed"); badge(2,s.help?"Close [H]":"Guide [H]");
     if(s.help) {
@@ -428,7 +432,7 @@ void drawHud(const Hud& s) {
         DrawRectangleLinesEx(rect,1,rule);
         mediumLabel("FIELD GUIDE",left+17,top+14,17,paper,.5f);
         line(left+17,top+38,right-17,rule);
-        constexpr std::array<std::pair<const char*,const char*>,21> rows{{
+        constexpr std::array<std::pair<const char*,const char*>,22> rows{{
             {"Left drag empty","Plant + set launch velocity"},
             {"Click body / I","Inspect body / cycle selection"},
             {"V / Alt + drag","Set selected body's velocity"},
@@ -440,10 +444,11 @@ void drawHud(const Hud& s) {
             {"1 - 5  /  N","Load a study / blank canvas"},
             {"J","Open Constellations collection"},
             {"O","Save / load named gardens"},
-            {"X  /  S","Export clean PNG / optional sound"},
+            {"X / Shift+X / S","PNG / print size / sound"},
             {"B  /  G","Cycle frame / follow selection"},
             {"K  /  L","Palette / exposure length"},
             {"Z","Layer stack / freeze visible ink"},
+            {"Y","Score / choreograph orbital events"},
             {"C  /  A","Clear active ink / view only trails"},
             {"Space  /  - +","Pause / time scale"},
             {"Delete  /  Esc","Remove / deselect or cancel"},
@@ -706,6 +711,399 @@ void drawFrameChoice(Reference from,Reference to,bool canFreeze,int palette) {
     instrumentKey(ui.key(0),"Freeze & switch [Enter]",accent,canFreeze);
     instrumentKey(ui.key(1),"Switch / discard [D]",paper);
     instrumentKey(ui.key(2),"Cancel [Esc]",middle);
+    EndMode2D();
+}
+namespace {
+using SC=ScoreControl;
+using SF=ScoreField;
+constexpr std::array scoreToolbar{
+    SC::play,SC::restart,SC::rate,SC::newScore,SC::demo,SC::demo,SC::demo,SC::archive,SC::exportImage};
+struct ScoreInstrument {
+    Rectangle sidebar{logicalWidth()-margin-332,114,332,360};
+    Rectangle box(float x,float y,float w,float h) const {
+        return {sidebar.x+x,sidebar.y+y,w,h};
+    }
+    Rectangle exit() const {return {logicalWidth()-margin-108,36,108,28};}
+    Rectangle tool(std::size_t i) const {
+        constexpr std::array<float,9> sizes{106,82,62,76,90,78,78,95,95};
+        float x=margin;
+        for(std::size_t k=0;k<i;++k)x+=sizes[k]+6;
+        return {x,82,sizes[i],28};
+    }
+    Rectangle row(std::size_t i) const {return box(12,48+42*static_cast<float>(i),308,38);}
+    Rectangle page(int sign) const {return box(sign<0?12:282,304,38,25);}
+    Rectangle listKey(int i) const {
+        constexpr std::array<float,3> x{12,116,220};
+        return box(x[i],331,100,26);
+    }
+    Rectangle draftKey(bool save) const {return box(save?12:170,331,150,26);}
+    Rectangle field(std::size_t row,int sign) const {
+        return box(sign<0?132:sign>0?294:161,49+26*static_cast<float>(row),sign?25:129,24);
+    }
+    Rectangle timeline{margin,logicalHeight()-118,logicalWidth()-2*margin,106};
+    Rectangle track() const {return {timeline.x+10,timeline.y+49,timeline.width-20,21};}
+    Rectangle markerRail() const {return {timeline.x+4,timeline.y+29,timeline.width-8,20};}
+    Rectangle length(int sign) const {
+        return {timeline.x+timeline.width-(sign<0?126.f:sign>0?27.f:98.f),
+                timeline.y+3,sign?24.f:69.f,24};
+    }
+    float tickX(Tick t,Tick duration) const {
+        const auto line=track();
+        return line.x+line.width*static_cast<float>(std::min(t,duration))/static_cast<float>(std::max<Tick>(1,duration));
+    }
+    Tick seek(Vector2 p,Tick duration) const {
+        const auto line=track();
+        const auto portion=std::clamp((p.x-line.x)/line.width,0.f,1.f);
+        return static_cast<Tick>(std::lround(static_cast<double>(portion)*duration));
+    }
+};
+const char* eventName(EventKind kind) {
+    switch(kind) {
+        case EventKind::create:return "Create";
+        case EventKind::mass:return "Mass";
+        case EventKind::impulse:return "Impulse";
+        case EventKind::remove:return "Remove";
+        case EventKind::recordStart:return "Record start";
+        case EventKind::recordStop:return "Record stop";
+        case EventKind::frame:return "Frame";
+        case EventKind::style:return "Style";
+        case EventKind::freeze:return "Freeze";
+        case EventKind::palette:return "Palette";
+    }
+    return "Event";
+}
+bool targetsBody(const ScoreEvent& e) {
+    return e.kind==EventKind::create||e.kind==EventKind::mass||e.kind==EventKind::impulse||
+           e.kind==EventKind::remove||e.kind==EventKind::style||
+           (e.kind==EventKind::frame&&e.reference==Reference::following);
+}
+std::span<const SF> fields(const ScoreEvent& e) {
+    constexpr static std::array plain{SF::time,SF::kind};
+    constexpr static std::array create{SF::time,SF::kind,SF::body,SF::positionX,SF::positionY,
+        SF::velocityX,SF::velocityY,SF::mass,SF::ink,SF::customRgb};
+    constexpr static std::array mass{SF::time,SF::kind,SF::body,SF::mass};
+    constexpr static std::array impulse{SF::time,SF::kind,SF::body,SF::deltaX,SF::deltaY};
+    constexpr static std::array remove{SF::time,SF::kind,SF::body};
+    constexpr static std::array frame{SF::time,SF::kind,SF::reference};
+    constexpr static std::array follow{SF::time,SF::kind,SF::reference,SF::body};
+    constexpr static std::array style{SF::time,SF::kind,SF::body,SF::ink,SF::customRgb,SF::width,
+        SF::brightness,SF::opacity,SF::showBody,SF::showTrail};
+    constexpr static std::array palette{SF::time,SF::kind,SF::palette};
+    switch(e.kind) {
+        case EventKind::create:return create;
+        case EventKind::mass:return mass;
+        case EventKind::impulse:return impulse;
+        case EventKind::remove:return remove;
+        case EventKind::frame:return e.reference==Reference::following?std::span<const SF>(follow):std::span<const SF>(frame);
+        case EventKind::style:return style;
+        case EventKind::palette:return palette;
+        default:return plain;
+    }
+}
+const char* fieldName(SF f) {
+    switch(f) {
+        case SF::duration:return "Duration (s)";
+        case SF::time:return "Time (s)";
+        case SF::kind:return "Event";
+        case SF::body:return "Body ID";
+        case SF::positionX:return "Position X";
+        case SF::positionY:return "Position Y";
+        case SF::velocityX:return "Velocity X";
+        case SF::velocityY:return "Velocity Y";
+        case SF::mass:return "Mass";
+        case SF::deltaX:return "Impulse X";
+        case SF::deltaY:return "Impulse Y";
+        case SF::reference:return "Reference";
+        case SF::ink:return "Swatch";
+        case SF::width:return "Width";
+        case SF::brightness:return "Brightness";
+        case SF::opacity:return "Opacity (0-1)";
+        case SF::showBody:return "Body";
+        case SF::showTrail:return "Trail";
+        case SF::customRgb:return "Custom RGB";
+        case SF::palette:return "Palette";
+    }
+    return "";
+}
+bool editableValue(SF field) {
+    switch(field) {
+        case SF::kind:case SF::reference:case SF::ink:case SF::palette:
+        case SF::showBody:case SF::showTrail:return false;
+        default:return true;
+    }
+}
+std::string fieldValue(const ScoreEvent& e,SF f) {
+    const bool create=e.kind==EventKind::create;
+    const auto& style=create?e.initial.style:e.style;
+    const auto slot=create?e.initial.ink:e.ink;
+    char text[64]{};
+    auto real=[&](double v){std::snprintf(text,sizeof text,"%.4g",v);};
+    switch(f) {
+        case SF::duration:return "";
+        case SF::time:std::snprintf(text,sizeof text,"%.3f",e.tick*dt);break;
+        case SF::kind:return eventName(e.kind);
+        case SF::body:std::snprintf(text,sizeof text,"%u",e.body);break;
+        case SF::positionX:real(e.initial.position.x);break;
+        case SF::positionY:real(e.initial.position.y);break;
+        case SF::velocityX:real(e.initial.velocity.x);break;
+        case SF::velocityY:real(e.initial.velocity.y);break;
+        case SF::mass:real(create?e.initial.mass:e.mass);break;
+        case SF::deltaX:real(e.delta.x);break;
+        case SF::deltaY:real(e.delta.y);break;
+        case SF::reference:return referenceName(e.reference);
+        case SF::ink:std::snprintf(text,sizeof text,"Swatch %u",slot);break;
+        case SF::width:real(style.width);break;
+        case SF::brightness:real(style.brightness);break;
+        case SF::opacity:real(style.opacity);break;
+        case SF::showBody:return style.showBody?"Visible":"Hidden";
+        case SF::showTrail:return style.showTrail?"Visible":"Hidden";
+        case SF::customRgb:
+            if(!style.customRgb)return "Palette";
+            std::snprintf(text,sizeof text,"#%06X",*style.customRgb);break;
+        case SF::palette:return paletteNames[static_cast<std::size_t>(std::clamp(e.palette,0,3))];
+    }
+    return text;
+}
+EventResult resultAt(const ScoreHud& h,std::size_t index) {
+    const auto results=h.player.eventResults();
+    return index<results.size()?results[index]:EventResult::pending;
+}
+bool eventIssue(EventResult r) {
+    return r!=EventResult::pending&&r!=EventResult::applied;
+}
+void scoreValue(Rectangle r,std::string value,bool editing,Color accent,int size=16) {
+    DrawRectangleRec(r,editing?Color{23,39,45,255}:Color{17,26,32,220});
+    DrawRectangleLinesEx(r,1,editing?accent:rule);
+    if(value.empty()&&editing)value="Type value";
+    const auto width=mediumWidth(value.c_str(),size,0.f);
+    if(width+10<=r.width)
+        mediumLabel(value.c_str(),r.x+(r.width-width)*.5f,r.y+(r.height-size)*.5f,size,
+                    editing?accent:paper,0.f);
+    else clippedLabel(std::move(value),r.x+5,r.y+(r.height-size)*.5f,r.width-10,size,
+                      editing?accent:paper);
+}
+struct PrintInstrument {
+    Rectangle panel{(logicalWidth()-526)*.5f,(logicalHeight()-293)*.5f,526,293};
+    Rectangle box(float x,float y,float w,float h) const {return {panel.x+x,panel.y+y,w,h};}
+    Rectangle key(PrintControl c) const {
+        switch(c) {
+            case PrintControl::width:return box(18,96,238,30);
+            case PrintControl::height:return box(270,96,238,30);
+            case PrintControl::current:return box(18,138,152,29);
+            case PrintControl::hd:return box(187,138,152,29);
+            case PrintControl::uhd:return box(356,138,152,29);
+            case PrintControl::toggleHeads:return box(18,181,212,29);
+            case PrintControl::save:return box(246,245,138,30);
+            case PrintControl::cancel:return box(392,245,116,30);
+            default:return {};
+        }
+    }
+};
+constexpr std::array printControls{PrintControl::width,PrintControl::height,PrintControl::current,
+    PrintControl::hd,PrintControl::uhd,PrintControl::toggleHeads,PrintControl::save,PrintControl::cancel};
+} // namespace
+
+ScoreHit scoreHit(Vector2 mouse,const ScoreHud& h) {
+    const auto p=logical(mouse);const ScoreInstrument ui;
+    auto hit=[&](Rectangle r){return CheckCollisionPointRec(p,r);};
+    if(hit(ui.exit()))return {SC::exit};
+    for(std::size_t i=0;i<scoreToolbar.size();++i)
+        if(hit(ui.tool(i)))return {scoreToolbar[i],i>=4&&i<=6?static_cast<int>(i-4):0,
+                                  scoreToolbar[i]==SC::rate?1:0};
+    if(h.draft) {
+        if(hit(ui.draftKey(true)))return {SC::apply};
+        if(hit(ui.draftKey(false)))return {SC::cancelDraft};
+        const auto rows=fields(*h.draft);
+        for(std::size_t i=0;i<rows.size();++i) {
+            for(int sign:{-1,1})if(hit(ui.field(i,sign)))return {SC::stepField,0,sign,rows[i]};
+            if(hit(ui.field(i,0)))return {editableValue(rows[i])?SC::editField:SC::stepField,0,1,rows[i]};
+        }
+    } else {
+        for(std::size_t i=0;i<scoreEventsPerPage&&h.first+i<h.score.events.size();++i)
+            if(hit(ui.row(i)))return {SC::selectEvent,static_cast<int>(h.first+i)};
+        if(hit(ui.page(-1)))return {SC::prevPage};
+        if(hit(ui.page(1)))return {SC::nextPage};
+        if(hit(ui.listKey(0)))return {SC::add};
+        if(hit(ui.listKey(1)))return {SC::edit};
+        if(hit(ui.listKey(2)))return {SC::deleteEvent};
+    }
+    for(int sign:{-1,1})if(hit(ui.length(sign)))return {SC::duration,0,sign,SF::duration};
+    if(hit(ui.length(0)))return {SC::editField,0,0,SF::duration};
+    if(hit(ui.markerRail())) {
+        int closest=-1;
+        float best=8.01f;
+        for(std::size_t i=0;i<h.score.events.size();++i) {
+            const float distance=std::abs(p.x-ui.tickX(h.score.events[i].tick,h.score.duration));
+            if(distance<best||(distance==best&&static_cast<int>(i)==h.selected)) {
+                best=distance;closest=static_cast<int>(i);
+            }
+        }
+        if(closest>=0)return {SC::selectEvent,closest};
+        return {SC::seek,0,0,SF::time,ui.seek(p,h.score.duration)};
+    }
+    if(hit(ui.track()))return {SC::seek,0,0,SF::time,ui.seek(p,h.score.duration)};
+    return {};
+}
+bool scoreOccludes(Vector2 mouse) {
+    const auto p=logical(mouse);const ScoreInstrument ui;
+    return p.y<112||p.y>=ui.timeline.y-6||CheckCollisionPointRec(p,ui.sidebar);
+}
+void drawScoreIds(const ScorePlayer& player,const View& view) {
+    const auto bodies=player.world().bodies();const auto ids=player.ids();
+    for(std::size_t i=0;i<std::min(bodies.size(),ids.size());++i) {
+        const auto p=view.screen(player.world().relative(bodies[i].position));
+        if(!onscreen(p,p,view))continue;
+        char id[24];std::snprintf(id,sizeof id,"#%u",ids[i]);
+        label(id,p.x+12,p.y-10,14,bodyInk(bodies[i],player.palette()),.35f);
+    }
+}
+void drawScoreHud(const ScoreHud& h) {
+    const ScoreInstrument ui;const auto r=ui.sidebar;
+    const auto accent=ink(1,h.player.palette()), warning=ink(4,h.player.palette());
+    const float w=logicalWidth(),x=margin;
+    char text[128]{};
+    BeginMode2D(Camera2D{{},{},0,uiScale()});
+    // A compact transport above the living engraving, an event folio at its edge.
+    line(x,22,x+26,accent);line(x+31,22,x+73,rule);
+    drawType(Face::folio,"Orbital score",x,26,38,paper,.4f);
+    label("ATELIER  /  TIME & EVENTS",x+2,65,14,dim,.7f);
+    instrumentKey(ui.exit(),"Garden [Y]",middle);
+    std::snprintf(text,sizeof text,"%zu events  /  %zu bodies",h.score.events.size(),h.player.ids().size());
+    label(text,w-margin-124-textWidth(text,15,0.f),44,15,middle,0.f);
+    const char* play=h.playing?"Pause [Space]":"Play [Space]";
+    control(ui.tool(0),play,accent,h.playing);
+    control(ui.tool(1),"Restart [R]");
+    std::snprintf(text,sizeof text,"%.2gx",h.rate);control(ui.tool(2),text,accent);
+    control(ui.tool(3),"New [N]");
+    control(ui.tool(4),"Rose Window",accent);control(ui.tool(5),"Binary",accent);control(ui.tool(6),"Silk Loom",accent);
+    control(ui.tool(7),"Archive [O]",accent);control(ui.tool(8),"Export [X]",accent);
+
+    DrawRectangleRec(r,panel);DrawRectangleLinesEx(r,1,rule);
+    if(h.draft) {
+        mediumLabel("Event draft",r.x+12,r.y+10,20,paper,0.f);
+        label("Click a value to type",r.x+12,r.y+31,14,middle,0.f);
+        line(r.x+12,r.y+44,r.x+r.width-12,rule);
+        const auto rows=fields(*h.draft);
+        for(std::size_t i=0;i<rows.size();++i) {
+            const auto field=rows[i];const auto key=ui.field(i,0);
+            label(fieldName(field),r.x+12,key.y+5,16,paper,0.f);
+            instrumentKey(ui.field(i,-1),"-",middle);
+            instrumentKey(ui.field(i,1),"+",middle);
+            const bool editing=h.inputField&&*h.inputField==field;
+            scoreValue(key,editing?std::string(h.input):fieldValue(*h.draft,field),editing,accent);
+            if(!editing&&(field==SF::ink||field==SF::customRgb)) {
+                const bool create=h.draft->kind==EventKind::create;
+                const auto& style=create?h.draft->initial.style:h.draft->style;
+                const unsigned slot=create?h.draft->initial.ink:h.draft->ink;
+                const Color color=field==SF::customRgb&&style.customRgb
+                    ?rgbColor(*style.customRgb):ink(slot,h.player.palette());
+                DrawCircleV({key.x+9,key.y+key.height*.5f},3.8f,color);
+            }
+        }
+        const char* hint=h.draft->kind==EventKind::create?"Click empty canvas to set position.":
+            targetsBody(*h.draft)?"Click a moving body to target its ID.":"Apply to add or replace the event.";
+        label(hint,r.x+12,r.y+313,14,middle,0.f);
+        control(ui.draftKey(true),"Apply",accent,true);
+        control(ui.draftKey(false),"Cancel");
+    } else {
+        mediumLabel("Event schedule",r.x+12,r.y+10,20,paper,0.f);
+        label("Ordered by time, then insertion.",r.x+12,r.y+31,14,middle,0.f);
+        if(h.score.events.empty()) {
+            label("A blank score awaits.",r.x+20,r.y+64,18,paper,0.f);
+            label("Add an event or explore a demo.",r.x+20,r.y+92,16,middle,0.f);
+            label("New starts from the free garden.",r.x+20,r.y+119,15,middle,0.f);
+        }
+        for(std::size_t i=0;i<scoreEventsPerPage&&h.first+i<h.score.events.size();++i) {
+            const auto index=h.first+i;
+            const auto& e=h.score.events[index];const auto row=ui.row(i);
+            const auto result=resultAt(h,index);
+            const bool selected=static_cast<int>(index)==h.selected;
+            if(selected)DrawRectangleRec(row,{27,39,45,245});
+            DrawRectangleLinesEx(row,1,selected?accent:rule);
+            if(targetsBody(e))std::snprintf(text,sizeof text,"%06.2f s   %s #%u",e.tick*dt,eventName(e.kind),e.body);
+            else std::snprintf(text,sizeof text,"%06.2f s   %s",e.tick*dt,eventName(e.kind));
+            clippedLabel(text,row.x+8,row.y+3,row.width-16,16,paper);
+            clippedLabel(eventResultText(result),row.x+8,row.y+20,row.width-16,14,
+                         eventIssue(result)?warning:result==EventResult::applied?accent:dim);
+        }
+        instrumentKey(ui.page(-1),"<",middle,h.first>0);
+        instrumentKey(ui.page(1),">",middle,h.first+scoreEventsPerPage<h.score.events.size());
+        std::snprintf(text,sizeof text,"%zu / %zu",h.score.events.empty()?0:h.first/scoreEventsPerPage+1,
+            (h.score.events.size()+scoreEventsPerPage-1)/scoreEventsPerPage);
+        label(text,r.x+r.width*.5f-textWidth(text,15,0.f)*.5f,r.y+310,15,middle,0.f);
+        control(ui.listKey(0),"Add",accent);
+        instrumentKey(ui.listKey(1),"Edit",paper,h.selected>=0);
+        instrumentKey(ui.listKey(2),"Delete",paper,h.selected>=0);
+    }
+    const auto t=ui.timeline;
+    DrawRectangleRec({0,t.y-7,w,logicalHeight()-t.y+7},Color{8,13,17,245});
+    line(t.x,t.y-7,t.x+t.width,rule);
+    const char* status=h.player.failed()?"Failed":h.player.finished()?"Finished":h.playing?"Playing":"Paused";
+    const auto issues=static_cast<std::size_t>(std::ranges::count_if(h.player.eventResults(),eventIssue));
+    std::snprintf(text,sizeof text,"%7.3f s  /  %s  /  %s%s",h.player.tick()*dt,status,
+                  h.player.recording()?"Recording":"Ink held",issues?"  /  skipped events":"");
+    mediumLabel(text,t.x,t.y+7,16,issues?warning:paper,0.f);
+    label("Length",ui.length(-1).x-48,t.y+7,15,middle,0.f);
+    instrumentKey(ui.length(-1),"-",middle);instrumentKey(ui.length(1),"+",middle);
+    const bool input=h.inputField==SF::duration;
+    std::snprintf(text,sizeof text,"%.2f s",h.score.duration*dt);
+    scoreValue(ui.length(0),input?std::string(h.input):text,input,accent,15);
+
+    const auto track=ui.track();
+    DrawRectangleRec(track,{15,25,31,255});DrawRectangleLinesEx(track,1,rule);
+    // An event rail above the scrub track keeps selection and seeking distinct.
+    const float markerY=ui.markerRail().y+10;
+    line(track.x,markerY,track.x+track.width,rule);
+    for(std::size_t i=0;i<h.score.events.size();++i) {
+        const auto result=resultAt(h,i);
+        const float px=ui.tickX(h.score.events[i].tick,h.score.duration);
+        const bool selected=static_cast<int>(i)==h.selected;
+        const auto c=eventIssue(result)?warning:result==EventResult::applied?accent:middle;
+        DrawRectangleRec({px-(selected?4.f:2.f),markerY-(selected?6.f:4.f),selected?8.f:4.f,selected?12.f:8.f},c);
+        if(selected)DrawLineEx({px,markerY+6},{px,track.y+track.height},1,alpha(accent,115));
+    }
+    const float playhead=ui.tickX(h.player.tick(),h.score.duration);
+    DrawRectangleRec({track.x,track.y,std::max(0.f,playhead-track.x),track.height},alpha(accent,25));
+    DrawLineEx({playhead,track.y-2},{playhead,track.y+track.height+2},2,accent);
+    const int divisions=track.width>=1000?8:4;
+    for(int i=0;i<=divisions;++i) {
+        const float px=track.x+track.width*i/divisions;
+        DrawLineEx({px,track.y+track.height},{px,track.y+track.height+4},1,middle);
+        std::snprintf(text,sizeof text,"%.1fs",h.score.duration*dt*i/divisions);
+        const float tw=textWidth(text,14,0.f);
+        label(text,std::clamp(px-tw*.5f,t.x,t.x+t.width-tw),track.y+track.height+6,14,middle,0.f);
+    }
+    std::string hint=*h.message?h.message:"Select markers, click the lower rail to seek.  New from garden [N].";
+    for(std::size_t i=0;i<scoreDemos.size();++i)
+        if(CheckCollisionPointRec(logical(GetMousePosition()),ui.tool(4+i)))
+            hint=std::string(scoreDemos[i].title)+" / "+scoreDemos[i].description;
+    clippedLabel(std::move(hint),t.x,t.y+91,t.width,15,middle);
+    EndMode2D();
+}
+PrintControl printHit(Vector2 mouse) {
+    const auto p=logical(mouse);const PrintInstrument ui;
+    for(auto c:printControls)if(CheckCollisionPointRec(p,ui.key(c)))return c;
+    return PrintControl::none;
+}
+void drawPrintHud(const PrintHud& h) {
+    const PrintInstrument ui;const auto r=ui.panel;const auto accent=ink(1,h.palette);
+    BeginMode2D(Camera2D{{},{},0,uiScale()});
+    DrawRectangleRec({0,0,logicalWidth(),logicalHeight()},{2,4,7,188});
+    DrawRectangleRec(r,panel);DrawRectangleLinesEx(r,1,rule);
+    label("ATELIER  /  PRINT",r.x+18,r.y+12,14,middle,.35f);
+    mediumLabel("Export artwork",r.x+18,r.y+32,28,paper,0.f);
+    label("Width (px)",r.x+18,r.y+76,15,middle,0.f);
+    label("Height (px)",r.x+270,r.y+76,15,middle,0.f);
+    scoreValue(ui.key(PrintControl::width),h.focus==1?std::string(h.input):std::to_string(h.width),h.focus==1,accent,18);
+    scoreValue(ui.key(PrintControl::height),h.focus==2?std::string(h.input):std::to_string(h.height),h.focus==2,accent,18);
+    control(ui.key(PrintControl::current),"Current window");
+    control(ui.key(PrintControl::hd),"1920 x 1080");
+    control(ui.key(PrintControl::uhd),"3840 x 2160");
+    control(ui.key(PrintControl::toggleHeads),h.heads?"Body heads: visible":"Body heads: hidden",accent,h.heads);
+    label("Clean PNG. No interface.",r.x+246,r.y+187,16,paper,0.f);
+    clippedLabel(*h.message?h.message:"Click fields to set a custom size.",r.x+18,r.y+219,r.width-36,15,middle);
+    control(ui.key(PrintControl::save),"Save PNG",accent,true);
+    control(ui.key(PrintControl::cancel),"Cancel [Esc]");
     EndMode2D();
 }
 Action challengeHudHit(Vector2 p) {

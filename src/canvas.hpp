@@ -1,6 +1,7 @@
 #pragma once
 #include "garden.hpp"
 #include "challenges.hpp"
+#include "score.hpp"
 #include <raylib.h>
 #include <string_view>
 
@@ -45,7 +46,7 @@ struct Hud {
     int frozenCount=0;
 };
 enum class Action { none, pause, speed, help, star, planet, fit, restore,
-                    palette, frame, exposure, next, erase, catalog, retry, advance, archive, layers };
+                    palette, frame, exposure, next, erase, catalog, retry, advance, archive, layers, score };
 Action hudHit(Vector2 p);
 Rectangle guideRect();
 bool hudOccludes(Vector2 p, bool help);
@@ -75,6 +76,48 @@ void drawLayerPanel(std::span<const FrozenLayer> layers, bool canFreeze, int pal
 enum class FrameAction { none, freeze, discard, cancel };
 FrameAction frameHit(Vector2 p);
 void drawFrameChoice(Reference from, Reference to, bool canFreeze, int palette);
+
+enum class ScoreControl { none, exit, play, restart, seek, duration, newScore, demo,
+                          archive, exportImage, selectEvent, prevPage, nextPage, add, edit,
+                          deleteEvent, apply, cancelDraft, stepField, editField, rate };
+enum class ScoreField { duration, time, kind, body, positionX, positionY, velocityX, velocityY,
+                        mass, deltaX, deltaY, reference, ink, width, brightness, opacity,
+                        showBody, showTrail, customRgb, palette };
+struct ScoreHit {
+    ScoreControl control=ScoreControl::none;
+    int index=0, value=0;
+    ScoreField field=ScoreField::time;
+    Tick tick=0;
+};
+struct ScoreHud {
+    const Score& score;
+    const ScorePlayer& player;
+    int selected=-1;
+    std::size_t first=0;
+    const ScoreEvent* draft=nullptr;
+    bool playing=false;
+    std::optional<ScoreField> inputField;
+    std::string_view input;
+    const char* message="";
+    double rate=1;
+};
+inline constexpr std::size_t scoreEventsPerPage=6;
+ScoreHit scoreHit(Vector2 p,const ScoreHud& hud);
+bool scoreOccludes(Vector2 p);
+void drawScoreHud(const ScoreHud& hud);
+void drawScoreIds(const ScorePlayer& player,const View& view);
+
+enum class PrintControl { none, width, height, current, hd, uhd, toggleHeads, save, cancel };
+struct PrintHud {
+    int width,height;
+    bool heads;
+    int focus; // 0 none, 1 width, 2 height
+    std::string_view input;
+    const char* message;
+    int palette;
+};
+PrintControl printHit(Vector2 p);
+void drawPrintHud(const PrintHud& hud);
 
 struct ChallengeHud {
     std::size_t index;
