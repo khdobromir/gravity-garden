@@ -37,9 +37,11 @@ struct Hud {
     bool longExposure;
     const char* message;
     std::optional<Color> selectedInk=std::nullopt;
+    bool layersOpen=false;
+    int frozenCount=0;
 };
 enum class Action { none, pause, speed, help, star, planet, fit, restore,
-                    palette, frame, exposure, next, erase, catalog, retry, advance, archive };
+                    palette, frame, exposure, next, erase, catalog, retry, advance, archive, layers };
 Action hudHit(Vector2 p);
 Rectangle guideRect();
 bool hudOccludes(Vector2 p, bool help);
@@ -55,6 +57,20 @@ InspectorHit inspectorHit(Vector2 p);
 bool inspectorOccludes(Vector2 p);
 void drawInspector(const Body& body, int selected, int count, int palette,
                    std::optional<std::string_view> hexDraft=std::nullopt);
+
+enum class LayerControl { none, freeze, close, visibility, raise, lower, opacity, remove };
+struct LayerHit {
+    LayerControl control=LayerControl::none;
+    std::size_t index=0; // underlying stack, bottom to top
+    int value=0; // -1 / +1 for opacity
+};
+LayerHit layerHit(Vector2 p, std::size_t count);
+bool layersOccludes(Vector2 p);
+void drawLayerPanel(std::span<const FrozenLayer> layers, bool canFreeze, int palette);
+
+enum class FrameAction { none, freeze, discard, cancel };
+FrameAction frameHit(Vector2 p);
+void drawFrameChoice(Reference from, Reference to, bool canFreeze, int palette);
 
 struct ChallengeHud {
     std::size_t index;

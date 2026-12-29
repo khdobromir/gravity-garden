@@ -50,6 +50,7 @@ Rectangle modeButton(bool challenge=false) {
     return {logicalWidth()*0.5f-(challenge?77:136),43,154,29};
 }
 Rectangle archiveButton() {return {logicalWidth()*0.5f+25,43,111,29};}
+Rectangle layersButton() {return {logicalWidth()-margin-348,logicalHeight()-50,84,28};}
 Rectangle challengeButton(int i) {
     constexpr std::array<float,7> widths{120,84,66,100,95,89,113};
     float x=margin;
@@ -289,6 +290,7 @@ void arrow(Vector2 a,Vector2 b,Color c) {
 Action hudHit(Vector2 p) {
     if(CheckCollisionPointRec(logical(p),modeButton())) return Action::catalog;
     if(CheckCollisionPointRec(logical(p),archiveButton())) return Action::archive;
+    if(CheckCollisionPointRec(logical(p),layersButton())) return Action::layers;
     constexpr std::array actions{Action::pause,Action::speed,Action::help,Action::star,Action::planet,
         Action::fit,Action::restore,Action::palette,Action::frame,Action::exposure,Action::next,Action::erase};
     for(std::size_t i=0;i<actions.size();++i)
@@ -331,8 +333,9 @@ void drawHud(const Hud& s) {
     DrawCircle(x+4,h-36,3.8f,s.selectedInk.value_or(ink(s.color,s.palette)));
     std::snprintf(info,sizeof(info),"%s  /  MASS %.3g",s.selected<0?(s.mass>=40?"STAR":"PLANET"):"SELECTED",s.mass);
     label(info,x+17,h-49,17,paper,0.8f);
-    label(!*s.message?(s.selected<0?"Drag empty space to launch":"V-drag velocity / Shift-drag move"):s.message,
-        x+17,h-29,16,middle,0.4f);
+    clippedLabel(!*s.message?(s.selected<0?"Drag empty space to launch":"V-drag velocity / Shift-drag move"):s.message,
+        x+17,h-29,layersButton().x-x-29,16,middle);
+    control(layersButton(),"Layers [Z]",s.layersOpen||s.frozenCount?accent:middle,s.layersOpen);
     badge(0,s.paused?"Resume":"Pause"); badge(1,"Speed"); badge(2,s.help?"Close [H]":"Guide [H]");
     if(s.help) {
         const auto rect=guideRect();
@@ -341,7 +344,7 @@ void drawHud(const Hud& s) {
         DrawRectangleLinesEx(rect,1,rule);
         label("FIELD GUIDE",left+17,top+14,16,paper,2);
         line(left+17,top+38,right-17,rule);
-        constexpr std::array<std::pair<const char*,const char*>,20> rows{{
+        constexpr std::array<std::pair<const char*,const char*>,21> rows{{
             {"Left drag empty","Plant + set launch velocity"},
             {"Click body / I","Inspect body / cycle selection"},
             {"V / Alt + drag","Set selected body's velocity"},
@@ -356,7 +359,8 @@ void drawHud(const Hud& s) {
             {"X  /  S","Export clean PNG / optional sound"},
             {"B  /  G","Cycle frame / follow selection"},
             {"K  /  L","Palette / exposure length"},
-            {"C  /  A","Clear ink / view trails alone"},
+            {"Z","Layer stack / freeze visible ink"},
+            {"C  /  A","Clear active ink / view only trails"},
             {"Space  /  - +","Pause / time scale"},
             {"Delete  /  Esc","Remove / deselect or cancel"},
             {"Tab  /  H","Hide UI / guide"},
@@ -364,7 +368,7 @@ void drawHud(const Hud& s) {
             {"Q","Quit"}}};
         float y=top+47;
         for(auto [key,value]:rows) {
-            label(key,left+17,y,14,accent,0.3f); label(value,left+158,y,14,paper,0.3f); y+=17;
+            label(key,left+17,y,14,accent,0.3f); label(value,left+158,y,14,paper,0.3f); y+=16;
         }
     }
     EndMode2D();
@@ -394,11 +398,11 @@ constexpr std::array<StepRow,6> stepRows{{
     {InspectorControl::velocityX,"Velocity X",317},
     {InspectorControl::velocityY,"Velocity Y",345}
 }};
-void instrumentKey(Rectangle r,const char* text,Color color) {
-    const bool hot=CheckCollisionPointRec(logical(GetMousePosition()),r);
+void instrumentKey(Rectangle r,const char* text,Color color,bool enabled=true) {
+    const bool hot=enabled&&CheckCollisionPointRec(logical(GetMousePosition()),r);
     if(hot) DrawRectangleRec(r,{27,39,45,245});
     DrawRectangleLinesEx(r,1,hot?middle:rule);
-    label(text,r.x+(r.width-textWidth(text,16,0.f))*.5f,r.y+(r.height-16)*.5f,16,color,0.f);
+    label(text,r.x+(r.width-textWidth(text,16,0.f))*.5f,r.y+(r.height-16)*.5f,16,enabled?color:dim,0.f);
 }
 } // namespace
 
@@ -485,6 +489,134 @@ void drawInspector(const Body& body,int selected,int count,int palette,std::opti
         label(text,r.x+222-textWidth(text,15,0.25f)*.5f,r.y+row.y+4,15,middle,0.25f);
         instrumentKey(ui.step(row.y,1),"+",middle);
     }
+    EndMode2D();
+}
+namespace {
+const char* referenceName(Reference r) {
+    switch(r) {
+        case Reference::inertial: return "Inertial";
+        case Reference::barycentric: return "Mass center";
+        case Reference::following: return "Following";
+    }
+    return "";
+}
+struct LayerInstrument {
+    Rectangle panel{logicalWidth()-margin-324,134,324,398};
+    Rectangle box(float left,float top,float w,float h) const {
+        return {panel.x+left,panel.y+top,w,h};
+    }
+    Rectangle close() const { return box(284,16,26,24); }
+    Rectangle freeze() const { return box(165,69,137,32); }
+    Rectangle row(std::size_t top) const { return box(14,150+54*static_cast<float>(top),296,51); }
+    Rectangle key(std::size_t top,int i) const {
+        constexpr std::array<float,6> x{4,73,102,148,220,251};
+        constexpr std::array<float,6> width{64,25,25,22,22,41};
+        const auto r=row(top);
+        return {r.x+x[i],r.y+23,width[i],24};
+    }
+};
+constexpr std::array layerControls{LayerControl::visibility,LayerControl::raise,
+    LayerControl::lower,LayerControl::opacity,LayerControl::opacity,LayerControl::remove};
+struct FrameInstrument {
+    Rectangle panel{(logicalWidth()-534)*.5f,(logicalHeight()-223)*.5f,534,223};
+    Rectangle key(int i) const {
+        constexpr std::array<float,3> x{18,214,397}, width{188,175,119};
+        return {panel.x+x[i],panel.y+169,width[i],32};
+    }
+};
+constexpr std::array frameActions{FrameAction::freeze,FrameAction::discard,FrameAction::cancel};
+} // namespace
+
+LayerHit layerHit(Vector2 mouse,std::size_t count) {
+    const auto p=logical(mouse); const LayerInstrument ui;
+    auto hit=[&](Rectangle r){return CheckCollisionPointRec(p,r);};
+    if(hit(ui.close()))return {LayerControl::close};
+    if(hit(ui.freeze()))return {LayerControl::freeze};
+    for(std::size_t top=0;top<std::min(count,maxFrozenLayers);++top)
+        for(std::size_t i=0;i<layerControls.size();++i)
+            if(hit(ui.key(top,static_cast<int>(i))))
+                return {layerControls[i],count-1-top,i==3?-1:i==4?1:0};
+    return {};
+}
+bool layersOccludes(Vector2 mouse) {
+    return CheckCollisionPointRec(logical(mouse),LayerInstrument{}.panel);
+}
+void drawLayerPanel(std::span<const FrozenLayer> layers,bool canFreeze,int palette) {
+    const LayerInstrument ui;const auto r=ui.panel;const auto accent=ink(1,palette);
+    char text[64]{};
+    BeginMode2D(Camera2D{{},{},0,uiScale()});
+    DrawRectangleRec(r,panel);DrawRectangleLinesEx(r,1,rule);
+    label("ATELIER  /  LAYER STACK",r.x+14,r.y+9,12,middle,1.f);
+    DrawTextEx(folioFont,"Layers",{r.x+13,r.y+23},24,0.f,paper);
+    instrumentKey(ui.close(),"x",middle);
+    line(r.x+14,r.y+53,r.x+r.width-14,rule);
+
+    const auto active=ui.box(14,60,296,54);
+    DrawRectangleRec(active,{23,36,41,255});
+    DrawRectangleLinesEx(active,1,rule);
+    label("ACTIVE DRAWING",active.x+8,active.y+6,12,accent,0.8f);
+    label("Freeze visible ink",active.x+8,active.y+24,15,paper,0.1f);
+    const bool full=layers.size()>=maxFrozenLayers;
+    instrumentKey(ui.freeze(),full?"Stack full":canFreeze?"Freeze + clear":"No visible ink",accent,
+        canFreeze&&!full);
+    label("Starts a fresh recording, even hidden trails.",r.x+14,r.y+118,13,middle,0.2f);
+    std::snprintf(text,sizeof text,"FROZEN  /  %zu OF %zu",layers.size(),maxFrozenLayers);
+    label(text,r.x+14,r.y+135,12,dim,0.65f);
+    constexpr const char* order="TOP TO BOTTOM";
+    label(order,r.x+r.width-14-textWidth(order,12,0.65f),r.y+135,12,dim,0.65f);
+    if(layers.empty()) {
+        label("No layers yet.",r.x+20,r.y+165,17,paper,0.25f);
+        label("Frozen paths keep their color and shape.",r.x+20,r.y+191,15,middle,0.1f);
+        label("Build up a plate one drawing at a time.",r.x+20,r.y+213,15,middle,0.1f);
+    }
+    for(std::size_t top=0;top<std::min(layers.size(),maxFrozenLayers);++top) {
+        const auto index=layers.size()-1-top;
+        const auto& layer=layers[index];const auto row=ui.row(top);
+        DrawRectangleLinesEx(row,1,rule);
+        std::snprintf(text,sizeof text,"Layer %02zu / %s",index+1,referenceName(layer.reference));
+        label(text,row.x+6,row.y+3,15,layer.visible?paper:dim,0.35f);
+        const auto sampleCount=std::min<std::size_t>(6,layer.traces.size());
+        for(std::size_t k=0;k<sampleCount;++k) {
+            const auto c=rgbColor(layer.traces[k].rgb);
+            DrawRectangleRec({row.x+row.width-8-12*static_cast<float>(sampleCount-k),row.y+7,9,10},
+                             layer.visible?c:alpha(c,65));
+        }
+        instrumentKey(ui.key(top,0),layer.visible?"Hide":"Show",layer.visible?accent:middle);
+        instrumentKey(ui.key(top,1),"^",middle,index+1<layers.size());
+        instrumentKey(ui.key(top,2),"v",middle,index>0);
+        instrumentKey(ui.key(top,3),"-",middle,layer.opacity>0);
+        std::snprintf(text,sizeof text,"%.0f%%",layer.opacity*100);
+        label(text,row.x+195-textWidth(text,14,0.25f)*.5f,row.y+29,14,middle,0.25f);
+        instrumentKey(ui.key(top,4),"+",middle,layer.opacity<1);
+        instrumentKey(ui.key(top,5),"Del",middle);
+    }
+    label("U: undo last edit  /  C, R, N: active ink only",r.x+14,r.y+379,13,middle,0.1f);
+    EndMode2D();
+}
+FrameAction frameHit(Vector2 mouse) {
+    const auto p=logical(mouse);const FrameInstrument ui;
+    for(std::size_t i=0;i<frameActions.size();++i)
+        if(CheckCollisionPointRec(p,ui.key(static_cast<int>(i)))) return frameActions[i];
+    return FrameAction::none;
+}
+void drawFrameChoice(Reference from,Reference to,bool canFreeze,int palette) {
+    const FrameInstrument ui;const auto r=ui.panel;const auto accent=ink(1,palette);
+    char transition[88]{};
+    std::snprintf(transition,sizeof transition,"%s  >  %s",referenceName(from),referenceName(to));
+    BeginMode2D(Camera2D{{},{},0,uiScale()});
+    DrawRectangleRec({0,0,logicalWidth(),logicalHeight()},{2,4,7,188});
+    DrawRectangleRec(r,panel);DrawRectangleLinesEx(r,1,rule);
+    label("DRAWING REFERENCE",r.x+18,r.y+12,12,middle,1.3f);
+    DrawTextEx(folioFont,"Change drawing frame?",{r.x+17,r.y+28},32,0.f,paper);
+    label(transition,r.x+19,r.y+70,17,accent,0.6f);
+    line(r.x+18,r.y+97,r.x+r.width-18,rule);
+    label("Switching clears the active recording, including hidden trails.",r.x+19,r.y+106,15,paper,0.05f);
+    label(canFreeze?"Freeze the visible ink first, or discard the live paths.":
+        "Cannot freeze: the layer stack is full or no visible ink remains.",r.x+19,r.y+126,15,middle,0.05f);
+    label("Existing frozen layers stay in place.",r.x+19,r.y+146,15,middle,0.1f);
+    instrumentKey(ui.key(0),"Freeze & switch",accent,canFreeze);
+    instrumentKey(ui.key(1),"Switch / discard",paper);
+    instrumentKey(ui.key(2),"Cancel [Esc]",middle);
     EndMode2D();
 }
 Action challengeHudHit(Vector2 p) {
