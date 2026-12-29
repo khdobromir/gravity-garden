@@ -49,7 +49,10 @@ GardenRecord populated() {
     const auto v=std::sqrt(gravity*m*sep*sep/(2*std::pow(sep*sep+softening*softening,1.5)));
     require(r.world.add({{-sep/2,0},{0,-v},m,0}),"binary start body 0");
     require(r.world.add({{sep/2,0},{0,v},m,1}),"binary start body 1");
+    require(r.world.restyle(0,0,{0x000000,3,.25,0,true,false}),"baseline keeps black distinct from palette ink");
     r.baseline.emplace(r.world.bodies().begin(),r.world.bodies().end());
+    require(r.world.restyle(0,2,{0xd7b5ca,.6,1.37,.43,false,true}),"custom ink in current snapshot");
+    require(r.world.restyle(1,1,{std::nullopt,.5,2,1,true,false}),"hidden trail follows palette without losing history");
     r.world.setExposure(true);r.world.setReference(Reference::following,1);
     for(std::size_t i=0;i<(longTrailCapacity+15)*8+3;++i) require(r.world.step(),"advance wrapping long trace");
     require(r.world.phase()==3&&r.world.trail(0).size()==longTrailCapacity,"wrap history and nonzero sample phase");
@@ -76,6 +79,7 @@ void roundtrip(const fs::path& dir) {
         sameWorld(r.world,loaded->world);
     }
     const auto before=readFixture(*path);
+    require(before.starts_with("GRAVITY_GARDEN 2\n"),"new archives identify their format");
     require(!saveGarden(dir,"my garden",GardenRecord{}),"case-insensitive collision never overwrites");
     require(readFixture(*path)==before,"existing file unchanged after duplicate save");
     GardenRecord empty;empty.study=-1;empty.baseline.emplace();empty.world.setReference(Reference::barycentric);
@@ -92,6 +96,42 @@ void roundtrip(const fs::path& dir) {
     auto names=listGardens(dir);
     require(names&&*names==std::vector<std::string>{"A Blank","My Garden","Tiny"},"list sorted display names");
     std::cout<<"Roundtrip: "<<before.size()<<" bytes, two wrapped long-exposure trails; 45 subsequent ticks matched exactly\n";
+}
+void styleVersions(const fs::path& dir) {
+    fs::create_directory(dir);
+    // Handwritten v1 input, independent of the current writer. Live ink and
+    // rewind ink intentionally differ to catch a parser copying one to both.
+    const std::string v1="GRAVITY_GARDEN 1\nNAME \"Legacy\"\nVIEW 0 0 1 -1 0 0 2 2 1 1 1\n"
+        "WORLD 2 0 0 5 1\nBODY 2 -3 1 -1 1 5\nTRAIL 2\n0 0\n0 0\n"
+        "BASELINE 1\nBODY -1 2 -2 1 3 2\nEND\n";
+    const auto path=dir/"legacy.garden";writeFixture(path,v1);
+    auto legacy=loadGarden(dir,"Legacy");
+    require(legacy && legacy->world.bodies().size()==1 && legacy->baseline && legacy->baseline->size()==1,
+            "legacy current and checkpoint bodies load");
+    require(legacy->world.bodies()[0]==Body{{2,-3},{1,-1},1,5,{}} &&
+            legacy->baseline->at(0)==Body{{-1,2},{-2,1},3,2,{}} &&
+            legacy->world.followed()==0 && legacy->world.phase()==5 && legacy->world.trail(0).size()==2,
+            "legacy palette slots keep default width, brightness, opacity and visibility in both snapshots");
+    require(saveGarden(dir,"Modern",*legacy).has_value(),"legacy record can be resaved as v2");
+    auto modern=loadGarden(dir,"Modern");require(modern.has_value(),"upgraded archive opens");
+    sameWorld(modern->world,legacy->world);
+    require(modern->baseline==legacy->baseline,"upgraded checkpoint equals legacy checkpoint");
+    const auto names=listGardens(dir);
+    require(names && *names==std::vector<std::string>{"Legacy","Modern"},"catalogue lists both versions");
+
+    auto bytes=readFixture(dir/"modern.garden");
+    const std::string normal="STYLE -1 1 1 1 1 1";
+    require(bytes.find(normal)!=bytes.rfind(normal) && bytes.rfind(normal)!=std::string::npos,"separate live/checkpoint styles written");
+    for(auto offset:{bytes.find(normal),bytes.rfind(normal)}) {
+        for(auto replacement:{"", "STYL 0 1 1 1 1 1", "STYLE -2 1 1 1 1 1","STYLE 16777216 1 1 1 1 1",
+                              "STYLE 0 3.01 1 1 1 1","STYLE -1 1 .24 1 1 1","STYLE -1 1 nan 1 1 1",
+                              "STYLE -1 1 1 1.01 1 1","STYLE -1 1 1 1 2 1","STYLE -1 1 1 1 1 -1"}) {
+            auto bad=bytes;bad.replace(offset,normal.size(),replacement);
+            writeFixture(dir/"modern.garden",bad);require(!loadGarden(dir,"Modern"),"invalid or missing v2 style rejected");
+        }
+    }
+    legacy->baseline->at(0).style.width=0;
+    require(!saveGarden(dir,"Invalid",*legacy) && !fs::exists(dir/"invalid.garden"),"invalid in-memory checkpoint style cannot be published");
 }
 void malformed(const fs::path& dir) {
     const std::string valid="GRAVITY_GARDEN 1\nNAME \"Broken\"\nVIEW 0 0 1 -1 0 0 2 0 1 1 1\nWORLD 0 -1 0 0 1\nBODY 0 0 0 0 1 0\nTRAIL 1\n0 0\nBASELINE -1\nEND\n";
@@ -174,6 +214,6 @@ void trailRestoreValidation() {
 int main() {
     Sandbox sandbox;
     const auto dir=sandbox.path/"gardens";
-    roundtrip(dir);malformed(dir);namesAndPublication(dir);trailRestoreValidation();
-    std::cout<<"passed: exact archive roundtrip, continuation, malformed and oversized files, safe paths, sorted listing, no-clobber saves/exports and atomic trail validation\n";
+    roundtrip(dir);styleVersions(dir/"versions");malformed(dir);namesAndPublication(dir);trailRestoreValidation();
+    std::cout<<"passed: exact styled archive roundtrip, v1 compatibility, continuation, malformed and oversized files, safe paths, sorted listing, no-clobber saves/exports and atomic trail validation\n";
 }

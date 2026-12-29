@@ -13,7 +13,7 @@ namespace gg {
 namespace {
 namespace fs=std::filesystem;
 constexpr auto extension=".garden";
-constexpr int formatVersion=1;
+constexpr int formatVersion=2;
 constexpr double coordinateLimit=1e12;
 constexpr double minZoom=.015,maxZoom=18;
 constexpr int paletteCount=4,rateCount=5;
@@ -35,7 +35,7 @@ fs::path location(const fs::path& directory,std::string_view name) {return direc
 bool bounded(double value,double low,double high) {return std::isfinite(value)&&value>=low&&value<=high;}
 bool validVector(Vec v) {return bounded(v.x,-coordinateLimit,coordinateLimit)&&bounded(v.y,-coordinateLimit,coordinateLimit);}
 bool validBody(const Body& body) {
-    return validVector(body.position)&&validVector(body.velocity)&&bounded(body.mass,minMass,maxMass)&&body.ink<=5;
+    return validVector(body.position)&&validVector(body.velocity)&&bounded(body.mass,minMass,maxMass)&&body.ink<inkCount&&body.style.valid();
 }
 bool validRecord(const GardenRecord& r) {
     const auto bodies=r.world.bodies();
@@ -55,12 +55,15 @@ bool validRecord(const GardenRecord& r) {
     }
     if(r.baseline) {
         if(r.baseline->size()>maxBodies) return false;
-        for(auto b:*r.baseline) if(!validBody(b)) return false;
+        for(const auto& b:*r.baseline) if(!validBody(b)) return false;
     }
     return true;
 }
 void writeBody(std::ostream& out,const Body& b) {
     out<<"BODY "<<b.position.x<<' '<<b.position.y<<' '<<b.velocity.x<<' '<<b.velocity.y<<' '<<b.mass<<' '<<b.ink<<'\n';
+    const auto& s=b.style;
+    out<<"STYLE "<<(s.customRgb?static_cast<int>(*s.customRgb):-1)<<' '<<s.width<<' '<<s.brightness<<' '<<s.opacity<<' '
+       <<static_cast<int>(s.showBody)<<' '<<static_cast<int>(s.showTrail)<<'\n';
 }
 void write(std::ostream& out,std::string_view name,const GardenRecord& r) {
     out.imbue(std::locale::classic());
@@ -78,7 +81,7 @@ void write(std::ostream& out,std::string_view name,const GardenRecord& r) {
         for(std::size_t j=0;j<trace.size();++j) {auto p=trace[j];out<<p.x<<' '<<p.y<<'\n';}
     }
     out<<"BASELINE "<<(r.baseline?static_cast<int>(r.baseline->size()):-1)<<'\n';
-    if(r.baseline) for(auto b:*r.baseline) writeBody(out,b);
+    if(r.baseline) for(const auto& b:*r.baseline) writeBody(out,b);
     out<<"END\n";
 }
 bool tag(std::istream& in,std::string_view expected) {
@@ -86,27 +89,39 @@ bool tag(std::istream& in,std::string_view expected) {
     std::string value;in>>std::setw(32)>>value;
     return in&&value==expected;
 }
-bool readBody(std::istream& in,Body& b) {
-    return tag(in,"BODY")&&static_cast<bool>(in>>b.position.x>>b.position.y>>b.velocity.x>>b.velocity.y>>b.mass>>b.ink)&&validBody(b);
+bool readBody(std::istream& in,Body& b,int version) {
+    if(!tag(in,"BODY") || !(in>>b.position.x>>b.position.y>>b.velocity.x>>b.velocity.y>>b.mass>>b.ink)) return false;
+    b.style={}; // v1 only stored the palette slot.
+    if(version==2) {
+        auto& s=b.style;
+        int rgb=-1,showBody=0,showTrail=0;
+        if(!tag(in,"STYLE") || !(in>>rgb>>s.width>>s.brightness>>s.opacity>>showBody>>showTrail)
+           || rgb< -1 || rgb>static_cast<int>(BodyStyle::maxRgb)
+           || (showBody!=0 && showBody!=1) || (showTrail!=0 && showTrail!=1)) return false;
+        if(rgb>=0) s.customRgb=static_cast<unsigned>(rgb);
+        s.showBody=showBody!=0; s.showTrail=showTrail!=0;
+    }
+    return validBody(b);
 }
-std::expected<std::string,std::string> readHeader(std::istream& in,std::string_view lookup) {
+struct Header {std::string name; int version;};
+std::expected<Header,std::string> readHeader(std::istream& in,std::string_view lookup) {
     constexpr const char* malformed="Invalid or incomplete garden file";
     int version=0;
     if(!tag(in,"GRAVITY_GARDEN")||!(in>>version)) return std::unexpected(malformed);
-    if(version!=formatVersion) return std::unexpected("Unsupported garden file version");
+    if(version!=1 && version!=formatVersion) return std::unexpected("Unsupported garden file version");
     std::string name;
     if(!tag(in,"NAME")) return std::unexpected(malformed);
     in>>std::ws;
     if(in.peek()!='"'||!(in>>std::quoted(name))||!safeName(name)||canonical(name)!=canonical(lookup)) return std::unexpected(malformed);
-    return name;
+    return Header{std::move(name),version};
 }
 struct Parsed { std::string name; GardenRecord record; };
 std::expected<Parsed,std::string> parse(const std::string& data,std::string_view lookup) {
     std::istringstream in(data);in.imbue(std::locale::classic());
     auto malformed=[] {return std::unexpected<std::string>("Invalid or incomplete garden file");};
-    auto name=readHeader(in,lookup);
-    if(!name) return std::unexpected(name.error());
-    Parsed parsed{std::move(*name),{}};auto& r=parsed.record;
+    auto header=readHeader(in,lookup);
+    if(!header) return std::unexpected(header.error());
+    Parsed parsed{std::move(header->name),{}};auto& r=parsed.record;
     int paused=0;
     if(!tag(in,"VIEW")||!(in>>r.center.x>>r.center.y>>r.zoom>>r.study>>r.originalStudy>>r.selected>>r.rate>>r.palette>>r.plantMass>>r.nextInk>>paused)
        ||(paused!=0&&paused!=1)) return malformed();
@@ -121,7 +136,7 @@ std::expected<Parsed,std::string> parse(const std::string& data,std::string_view
     const auto cap=exposure?longTrailCapacity:trailCapacity;
     for(int i=0;i<count;++i) {
         Body b;int points=0;
-        if(!readBody(in,b)||!r.world.add(b)||!tag(in,"TRAIL")||!(in>>points)||points<1||points>static_cast<int>(cap)) return malformed();
+        if(!readBody(in,b,header->version)||!r.world.add(b)||!tag(in,"TRAIL")||!(in>>points)||points<1||points>static_cast<int>(cap)) return malformed();
         traces.emplace_back(exposure!=0);
         for(int j=0;j<points;++j) {Vec p;if(!(in>>p.x>>p.y)||!validVector(p)) return malformed();traces.back().append(p);}
     }
@@ -130,7 +145,7 @@ std::expected<Parsed,std::string> parse(const std::string& data,std::string_view
     if(!tag(in,"BASELINE")||!(in>>baseline)||baseline<-1||baseline>static_cast<int>(maxBodies)) return malformed();
     if(baseline>=0) {
         r.baseline.emplace();r.baseline->reserve(static_cast<std::size_t>(baseline));
-        for(int i=0;i<baseline;++i) {Body b;if(!readBody(in,b)) return malformed();r.baseline->push_back(b);}
+        for(int i=0;i<baseline;++i) {Body b;if(!readBody(in,b,header->version)) return malformed();r.baseline->push_back(b);}
     }
     if(!tag(in,"END")) return malformed();
     in>>std::ws;
@@ -169,10 +184,10 @@ std::expected<std::string,std::string> catalogueName(const fs::path& p,std::stri
     if(input.bad()) return std::unexpected("Cannot read garden header");
     std::istringstream in(std::string(head.data(),static_cast<std::size_t>(input.gcount())));
     in.imbue(std::locale::classic());
-    auto name=readHeader(in,lookup);
-    if(!name) return name;
+    auto header=readHeader(in,lookup);
+    if(!header) return std::unexpected(header.error());
     if(!tag(in,"VIEW")) return std::unexpected("Missing garden view data");
-    return name;
+    return std::move(header->name);
 }
 // Unique directory creation is atomic. The temporary file is fully written and
 // closed before a hard link publishes it; a link can never replace a destination.
