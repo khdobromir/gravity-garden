@@ -4,11 +4,13 @@
 #include <GLFW/glfw3.h>
 #include "archive.hpp"
 #include "canvas.hpp"
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <functional>
+#include <numbers>
 #include <set>
 #include <string>
 #include <vector>
@@ -22,9 +24,10 @@ using Mouse=std::function<Vector2()>;
 struct Frame { int key{}; Mouse mouse; std::string text; Check after; float elapsed{}; };
 std::vector<Frame> frames;
 std::size_t tick{},character{};
-fs::path scratch;
+fs::path scratch, lastExport;
 std::vector<std::string> labels;
 World original;
+std::string scenario="atelier";
 std::vector<unsigned char> lastPng, withTrail, art;
 std::set<fs::path> exports;
 unsigned exportsRead{};
@@ -36,7 +39,8 @@ bool labeled(std::string_view text) {
     return std::ranges::any_of(labels,[&](auto& label){return label.find(text)!=std::string::npos;});
 }
 std::vector<unsigned char> pixels(Image image) {
-    expect(image.data && image.width==1280 && image.height==800,"read full native drawable");
+    expect(image.data && image.width==GetRenderWidth() && image.height==GetRenderHeight(),
+           "read full native drawable");
     ImageFormat(&image,PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
     const auto* p=static_cast<const unsigned char*>(image.data);
     std::vector<unsigned char> bytes(p,p+image.width*image.height*4);
@@ -56,7 +60,7 @@ fs::path readExport() {
         }
     }
     expect(!fresh.empty(),"X created a real PNG");
-    lastPng=pixels(LoadImage(fresh.c_str()));++exportsRead;return fresh;
+    lastPng=pixels(LoadImage(fresh.c_str()));lastExport=fresh;++exportsRead;return fresh;
 }
 void key(int k,Check after={}) {frames.push_back({k,{},{},std::move(after)});}
 void click(Mouse p) {frames.push_back({0,std::move(p),{},{}});}
@@ -102,7 +106,7 @@ void expectInkUnchanged(const World& world) {
 void changedExport() {
     key(KEY_X,[]{auto before=lastPng;readExport();expect(lastPng!=before,"style changed actual art pixels");});
 }
-void prepare() {
+void prepareAtelier() {
     original=specimen(0);
     key(0,[]{
         if(IsWindowMaximized())RestoreWindow();
@@ -181,7 +185,7 @@ void prepare() {
         key(KEY_I);inspect(Control::showBody);
     }
     key(KEY_X,[]{readExport();expect(lastPng==art,"all per-body hidden heads exactly match global art view");});
-    key(KEY_I);key(KEY_G);inspect(Control::showTrail);
+    key(KEY_I);key(KEY_G);key(KEY_D);inspect(Control::showTrail);
     key(KEY_A);key(KEY_SPACE);
     for(int i=0;i<5;++i)frames.push_back({0,{},{},{},0.1f});
     key(KEY_SPACE);key(KEY_ESCAPE);
@@ -198,6 +202,245 @@ void prepare() {
         expect(r.selected==1 && r.world.bodies()[1].style.opacity<0.9,"compact inspector remains usable");
     });
 }
+// All fixtures below are integrated trajectories, not synthetic pixel/mesh data.
+GardenRecord initialRose, finalComposition;
+FrozenLayers originalLayers;
+std::vector<unsigned char> originalArt, paletteControl, movingArt, thirdArt, compositionArt, cappedArt;
+
+void loadRow(int index) {
+    key(KEY_O);
+    click([=]{
+        for(int y=4;y<GetScreenHeight();y+=8)for(int x=4;x<GetScreenWidth();x+=8) {
+            Vector2 p{static_cast<float>(x),static_cast<float>(y)};
+            if(archiveRowHit(p)==index)return p;
+        }
+        expect(false,"stored plate row missing");return Vector2{};
+    });
+    archiveButton(ArchiveAction::load);
+}
+void layer(LayerControl control,std::size_t count,std::size_t index=0,int value=0) {
+    click([=]{
+        for(int y=4;y<GetScreenHeight();y+=8)for(int x=4;x<GetScreenWidth();x+=8) {
+            Vector2 p{static_cast<float>(x),static_cast<float>(y)};
+            if(!layersOccludes(p))continue;
+            const auto hit=layerHit(p,count);
+            if(hit.control==control && hit.index==index && hit.value==value)return p;
+        }
+        expect(false,"layer control has no usable hit region");return Vector2{};
+    });
+}
+void frameChoice(FrameAction action) {
+    click([=]{
+        for(int y=4;y<GetScreenHeight();y+=8)for(int x=4;x<GetScreenWidth();x+=8) {
+            Vector2 p{static_cast<float>(x),static_cast<float>(y)};
+            if(frameHit(p)==action)return p;
+        }
+        expect(false,"reference decision control missing");return Vector2{};
+    });
+}
+void artExport(Check check={}) {
+    key(KEY_A,[]{expect(labels.empty(),"art preview contains no interface text");art=pixels(LoadImageFromScreen());});
+    key(KEY_X,[=]{readExport();expect(lastPng==art,"PNG exactly matches layers-only native framebuffer");if(check)check();});
+    key(KEY_ESCAPE);
+}
+void freshLive(const World& world) {
+    expect(world.phase()==0,"freeze resets active sampling phase");
+    for(std::size_t i=0;i<world.bodies().size();++i) {
+        expect(world.trail(i).size()==1,"freeze clears only the active history");
+        expect(world.trail(i)[0]==world.relative(world.bodies()[i].position),"fresh active history begins at its real relative position");
+    }
+}
+void sameWorld(const World& a,const World& b) {
+    expect(std::ranges::equal(a.bodies(),b.bodies()) && a.phase()==b.phase() &&
+           a.reference()==b.reference() && a.followed()==b.followed() &&
+           a.longExposure()==b.longExposure(),"world state unchanged");
+    for(std::size_t i=0;i<a.bodies().size();++i) {
+        expect(a.trail(i).size()==b.trail(i).size(),"world trail size unchanged");
+        for(std::size_t j=0;j<a.trail(i).size();++j)
+            expect(a.trail(i)[j]==b.trail(i)[j],"world trail geometry unchanged");
+    }
+}
+void collectFixture() {
+    initialRose.world=specimen(0);
+    initialRose.world.setExposure(true);
+    expect(initialRose.world.setReference(Reference::following,0),"fixture follows moving star");
+    for(int tick=0;tick<8803;++tick)expect(initialRose.world.step(),"fixture remains finite");
+    auto style=initialRose.world.bodies()[0].style;
+    style.showTrail=false;
+    expect(initialRose.world.restyle(0,0,style),"fixture hides the star trace");
+    style=initialRose.world.bodies()[1].style;
+    style.width=1.5;style.brightness=1.25;style.opacity=.8;
+    expect(initialRose.world.restyle(1,1,style),"fixture has varied ink");
+    initialRose.center={1,-1.5};
+    initialRose.zoom=1.05;initialRose.selected=0;initialRose.paused=true;initialRose.study=-1;
+    auto control=initialRose;control.palette=1;
+    // The original pigments resolved independently before the global palette
+    // changes. Its live-art export is a control for the frozen image later.
+    for(std::size_t i=0;i<control.world.bodies().size();++i) {
+        const auto& b=control.world.bodies()[i];
+        auto s=b.style;s.customRgb=paletteRgb(b.ink,0);
+        expect(control.world.restyle(i,b.ink,s),"resolve control pigments");
+    }
+    expect(saveGarden(archiveDirectory(),"00 Control",control).has_value(),"write physically integrated control fixture");
+    expect(saveGarden(archiveDirectory(),"01 Rose",initialRose).has_value(),"write physically integrated moving-frame fixture");
+}
+void prepareLayers() {
+    using enum LayerControl;
+    collectFixture();
+    key(0,[]{
+        if(IsWindowMaximized())RestoreWindow();
+        SetWindowSize(1280,800);glfwMakeContextCurrent(glfwGetCurrentContext());
+    });
+    loadRow(0);artExport([]{paletteControl=lastPng;});
+    loadRow(1);artExport([]{originalArt=lastPng;});
+    key(KEY_Z,[]{expect(labeled("ACTIVE DRAWING"),"open layer panel from Z");});
+    layer(freeze,0);
+    artExport([]{expect(lastPng==originalArt,"first freeze exactly preserves displayed moving-frame engraving");});
+    save("10 Frozen",[](const GardenRecord& r){
+        expect(r.layers.size()==1 && r.layers[0].reference==Reference::following && r.layers[0].longExposure &&
+               r.layers[0].traces.size()==5 && r.layers[0].visible && r.layers[0].opacity==1,"capture visible strokes, not heads");
+        expect(r.center==initialRose.center && r.zoom==initialRose.zoom &&
+               std::ranges::equal(r.world.bodies(),initialRose.world.bodies()) &&
+               r.world.reference()==initialRose.world.reference() && r.world.followed()==0,"freeze keeps bodies and view");
+        freshLive(r.world);
+        for(std::size_t i=1;i<initialRose.world.bodies().size();++i) {
+            const auto& b=initialRose.world.bodies()[i];const auto& t=initialRose.world.trail(i);
+            const auto& f=r.layers[0].traces[i-1];
+            expect(f.rgb==paletteRgb(b.ink,0) && f.width==b.style.width &&
+                f.brightness==b.style.brightness && f.opacity==b.style.opacity &&
+                f.samples.size()==t.size()+1,"freeze fixes actual pigment and stroke settings");
+            for(std::size_t j=0;j<t.size();++j)expect(f.samples[j]==t[j],"freeze preserves full chronological geometry");
+            expect(f.samples.back()==initialRose.world.relative(b.position),"freeze includes final live endpoint");
+        }
+        originalLayers=r.layers;
+    });
+    key(KEY_K);
+    artExport([]{expect(lastPng==paletteControl,"global palette only changes backdrop, not frozen pigment");});
+    key(KEY_I);inspect(Control::width,1);inspect(Control::swatch,2);
+    artExport([]{expect(lastPng==paletteControl,"restyling live bodies cannot repaint frozen geometry");});
+    save("11 Styled",[](const GardenRecord& r){
+        expect(r.layers==originalLayers && r.selected==1 && r.world.bodies()[1].style.width>1.5 &&
+               r.world.bodies()[1].ink==2,"body inspector affects live body, not print");
+    });
+    key(KEY_SPACE);for(int i=0;i<6;++i)frames.push_back({0,{},{},{},.1f});key(KEY_SPACE);
+    artExport([]{expect(lastPng!=paletteControl,"new motion records above the frozen veil");movingArt=lastPng;});
+    key(KEY_B,[]{expect(labeled("Change drawing frame?"),"frame switch requests ink decision");});
+    frameChoice(FrameAction::cancel);
+    artExport([]{expect(lastPng==movingArt,"cancel frame switch leaves both ink sets intact");});
+    key(KEY_B);key(KEY_D);
+    artExport([]{expect(lastPng==paletteControl,"discard switch drops only active strokes and keeps camera");});
+    key(KEY_U);
+    artExport([]{expect(lastPng==movingArt,"undo discarded frame restores live samples exactly");});
+    key(KEY_B);frameChoice(FrameAction::freeze);
+    artExport([]{expect(lastPng==movingArt,"freeze and switch preserves full displayed geometry");});
+    save("12 Two",[](const GardenRecord& r){
+        expect(r.layers.size()==2 && r.layers[0]==originalLayers[0] &&
+               r.layers[1].reference==Reference::following && r.world.reference()==Reference::inertial &&
+               r.center==initialRose.center && r.zoom==initialRose.zoom,"new frame shares existing drawing origin");
+        freshLive(r.world);originalLayers=r.layers;
+    });
+    key(KEY_ONE);key(KEY_SPACE);key(KEY_K); // Pelagic live ink on original flower
+    artExport([]{thirdArt=lastPng;});
+    key(KEY_Z);layer(freeze,2);artExport([]{expect(lastPng==thirdArt,"second explicit freeze retains composite");});
+    save("13 Three",[](const GardenRecord& r){
+        expect(r.layers.size()==3 && r.layers[0]==originalLayers[0] && r.layers[1]==originalLayers[1] &&
+               r.layers[2].reference==Reference::inertial,"preset preserves previous frozen layers");
+        originalLayers=r.layers;
+    });
+    layer(visibility,3,2);artExport([]{expect(lastPng!=thirdArt,"hide a frozen layer changes actual pixels");});
+    key(KEY_U);artExport([]{expect(lastPng==thirdArt,"undo visibility restores actual pixels");});
+    layer(opacity,3,2,-1);artExport([]{expect(lastPng!=thirdArt,"layer opacity affects composite");});
+    key(KEY_U);artExport([]{expect(lastPng==thirdArt,"undo opacity restores composite");});
+    layer(lower,3,2);layer(lower,3,1);
+    artExport([]{expect(lastPng!=thirdArt,"overlapping translucent layers have real order-dependent rendering");});
+    save("14 Reordered",[](const GardenRecord& r){
+        expect(r.layers==FrozenLayers{originalLayers[2],originalLayers[0],originalLayers[1]},"layer panel order persists");
+    });
+    key(KEY_U);layer(raise,3,1);artExport([]{expect(lastPng==thirdArt,"undo and raise restore exact stacking order");});
+    layer(remove,3,0);artExport([]{expect(lastPng!=thirdArt,"delete changes composite");});
+    key(KEY_U);artExport([]{expect(lastPng==thirdArt,"undo delete restores full image");});
+
+    // The authored figure eight is another physically integrated trace set,
+    // creating a central blue/copper engraving over the retained rose.
+    key(KEY_THREE);key(KEY_SPACE);
+    key(0,[]{
+        auto img=LoadImageFromScreen();const auto p=scratch/"layers.png";
+        expect(ExportImage(img,p.c_str()),"capture real layer panel screenshot");UnloadImage(img);
+        deliver(p,"gravity-garden-5.2-layers.png");
+    });
+    artExport([]{compositionArt=lastPng;deliver(lastExport,"gravity-garden-5.2-linework.png");});
+    save("02 Artwork",[](const GardenRecord& r){
+        expect(r.layers==originalLayers && r.world.bodies().size()==3,"real figure eight remains live on frozen roses");
+        finalComposition=r;
+    });
+    key(KEY_C);
+    artExport([]{expect(lastPng==thirdArt,"clear affects active ink, not frozen plates");});
+    key(KEY_U);artExport([]{expect(lastPng==compositionArt,"undo clear restores exact active recording");});
+    key(KEY_N);
+    artExport([]{expect(lastPng==thirdArt,"new blank plate retains frozen engravings");});
+    save("18 Blank",[](const GardenRecord& r){
+        expect(r.layers==originalLayers && r.world.bodies().empty(),"blank operation preserves all layers");
+    });
+    key(KEY_R);
+    save("19 Rewind",[](const GardenRecord& r){expect(r.layers==originalLayers,"rewind affects active arrangement only");});
+    loadRow(2);artExport([]{expect(lastPng==compositionArt,"restore named composition after clearing active world");});
+    layer(freeze,3);artExport([]{expect(lastPng==compositionArt,"fourth freeze preserves composition");});
+    key(KEY_TWO);key(KEY_SPACE);
+    artExport([]{cappedArt=lastPng;});
+    layer(freeze,4);key(0,[]{expect(labeled("Four frozen layers")||labeled("Layer limit"),"cap gives visible feedback");});
+    artExport([]{expect(lastPng==cappedArt,"cap rejects freeze without data loss");});
+    key(KEY_B);key(KEY_ENTER);key(KEY_ESCAPE);
+    artExport([]{expect(lastPng==cappedArt,"cap cannot silently discard live ink during frame switch");});
+    save("15 Capped",[](const GardenRecord& r){
+        expect(r.layers.size()==maxFrozenLayers && r.world.trail(0).size()>1,"fifth attempted freeze retained active traces");
+    });
+    loadRow(2);artExport([]{expect(lastPng==compositionArt,"reload restores all layers and live geometry pixel-for-pixel");});
+    save("16 Restored",[](const GardenRecord& r){
+        expect(r.layers==finalComposition.layers && r.center==finalComposition.center && r.zoom==finalComposition.zoom &&
+               r.palette==finalComposition.palette && r.paused,"archive includes complete frozen composition");
+        sameWorld(r.world,finalComposition.world);
+    });
+    key(KEY_J);key(KEY_ONE);
+    key(KEY_X,[]{readExport();expect(lastPng!=compositionArt,"challenge displays its own art");});
+    key(KEY_J);
+    click([]{for(int y=4;y<GetScreenHeight();y+=8)for(int x=4;x<GetScreenWidth();x+=8) {
+        Vector2 p{static_cast<float>(x),static_cast<float>(y)};if(catalogHit(p,true)==-3)return p;
+    }expect(false,"return to free garden missing");return Vector2{};});
+    artExport([]{expect(lastPng==compositionArt,"return restores whole free-garden composition");});
+    key(0,[]{SetWindowSize(860,600);glfwMakeContextCurrent(glfwGetCurrentContext());});key(0);
+    layer(visibility,3,0);artExport();
+    save("17 Compact",[](const GardenRecord& r){
+        expect(r.layers.size()==3 && !r.layers[0].visible && r.layers[1]==finalComposition.layers[1] &&
+               r.layers[2]==finalComposition.layers[2],"compact panel edits the right layer");
+        sameWorld(r.world,finalComposition.world);
+    });
+}
+
+void prepareStress() {
+    GardenRecord record;
+    record.world.setExposure(true);
+    expect(record.world.add({{},Vec{.02,0},maxMass,0}),"stress star");
+    for(std::size_t i=1;i<maxBodies;++i) {
+        const double r=7.6+1.3*i, theta=2*std::numbers::pi*i/(maxBodies-1);
+        const Vec radial{std::cos(theta),std::sin(theta)};
+        const double speed=std::sqrt(gravity*maxMass*r*r/std::pow(r*r+softening*softening,1.5));
+        expect(record.world.add({radial*r,Vec{-radial.y*speed+.02,radial.x*speed},minMass,
+                                 static_cast<unsigned>(i%inkCount)}),"stress planet");
+    }
+    for(std::size_t i=0;i<longTrailCapacity*8+32;++i)expect(record.world.step(),"stress prelude remains finite");
+    expect(record.world.trail(0).size()==longTrailCapacity,"live cap filled");
+    for(std::size_t i=0;i<maxFrozenLayers;++i) {
+        auto layer=captureLayer(record.world,static_cast<int>(i));
+        expect(layer && layer->traces.size()==maxBodies,"fully populated frozen layer");
+        record.layers.push_back(std::move(*layer));
+    }
+    record.paused=true;record.study=-1;
+    expect(saveGarden(archiveDirectory(),"00 Stress",record).has_value(),"save bounded stress fixture");
+    key(0,[]{if(IsWindowMaximized())RestoreWindow();SetWindowSize(1280,800);glfwMakeContextCurrent(glfwGetCurrentContext());});
+    loadRow(0);key(KEY_A);
+    for(int i=0;i<6;++i)key(0,[]{auto image=LoadImageFromScreen();expect(image.data,"max-layer full framebuffer read");UnloadImage(image);});
+}
+
 }
 
 extern "C" int __real_glfwInit();
@@ -206,7 +449,10 @@ extern "C" int __wrap_glfwInit() {
         auto path=(fs::temp_directory_path()/"gravity-garden-atelier-XXXXXX").string();
         expect(mkdtemp(path.data())!=nullptr,"make isolated archive");scratch=path;
         expect(setenv("XDG_DATA_HOME",path.c_str(),1)==0,"use isolated archive");
-        prepare();
+        if(const auto* chosen=std::getenv("GARDEN_NATIVE_SCENARIO"))scenario=chosen;
+        if(scenario=="layers")prepareLayers();
+        else if(scenario=="stress")prepareStress();
+        else prepareAtelier();
         std::atexit([]{
             if(tick!=frames.size()) {
                 std::fprintf(stderr,"Atelier terminated early at frame %zu/%zu.\n",tick,frames.size());
@@ -237,12 +483,19 @@ extern "C" void __wrap_DrawTextEx(Font f,const char* s,Vector2 p,float h,float t
 }
 extern "C" void __real_EndDrawing();
 extern "C" void __wrap_EndDrawing(){
+    static auto previous=std::chrono::steady_clock::now();
     __real_EndDrawing();
     if(tick>=frames.size())return;
     if(frames[tick].after) frames[tick].after();
+    if(scenario=="stress" && tick>=5) {
+        const auto now=std::chrono::steady_clock::now();
+        std::printf("Stress frame %zu (including framebuffer read): %.1f ms\n",tick,
+            std::chrono::duration<double,std::milli>(now-previous).count());
+    }
+    previous=std::chrono::steady_clock::now();
     ++tick;character=0;labels.clear();
     if(tick==frames.size()) {
-        std::printf("Atelier: %zu native frames, %u clean PNGs, all assertions passed.\n",tick,exportsRead);
+        std::printf("%s: %zu native frames, %u clean PNGs, all assertions passed.\n",scenario.c_str(),tick,exportsRead);
         fs::remove_all(scratch); // only our mkdtemp test directory
     }
 }
