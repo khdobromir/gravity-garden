@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(GravityGarden VERSION 0.1.0 LANGUAGES C CXX)
+project(GravityGarden VERSION 0.2.0 LANGUAGES C CXX)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 add_library(garden_core src/garden.cpp)

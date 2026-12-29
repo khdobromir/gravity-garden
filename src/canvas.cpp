@@ -21,42 +21,61 @@ bool onscreen(Vector2 p,Vector2 q) {
           || std::max(p.y,q.y)<-12 || std::min(p.y,q.y)>GetScreenHeight()+12);
 }
 constexpr int margin=24;
+float uiScale() {
+    return std::clamp(std::min(GetScreenWidth()/1280.f,GetScreenHeight()/800.f),1.f,1.35f);
+}
+float logicalWidth() {return GetScreenWidth()/uiScale();}
+float logicalHeight() {return GetScreenHeight()/uiScale();}
+Vector2 logical(Vector2 p) {const float s=uiScale();return {p.x/s,p.y/s};}
+float viewportCenterY() {return GetScreenHeight()*0.5f+30.f*uiScale();}
+// Two editorial tool rows; no fixed-resolution surface is stretched.
+constexpr std::array<float,9> toolWidths{72,80,62,81,104,121,96,71,77};
 Rectangle button(int i) {
-    const int w=GetScreenWidth(),h=GetScreenHeight();
+    const float w=logicalWidth(),h=logicalHeight();
     if(i<3) return {static_cast<float>(w-margin-258+i*90),static_cast<float>(h-50),80,28};
-    return {static_cast<float>(margin+(i-3)*90),94,80,28};
+    const int n=i-3;
+    float x=margin;
+    for(int k=0;k<n;++k) x+=toolWidths[k]+6;
+    return {x,94,toolWidths[n],28};
 }
 void line(float x,float y,float end,Color c) { DrawLineEx({x,y},{end,y},1,c); }
-void badge(int i,const char* text) {
+void badge(int i,const char* text,Color accent=middle,bool active=false) {
     auto r=button(i);
-    const bool hot=CheckCollisionPointRec(GetMousePosition(),r);
-    if(hot) DrawRectangleRec(r,{27,39,45,245});
-    DrawRectangleLinesEx(r,1,hot?middle:rule);
-    label(text,r.x+(r.width-textWidth(text,17,0.5f))/2,r.y+5,17,hot?paper:middle,0.5f);
+    const bool hot=CheckCollisionPointRec(logical(GetMousePosition()),r);
+    if(hot || active) DrawRectangleRec(r,{27,39,45,245});
+    DrawRectangleLinesEx(r,1,active?accent:hot?middle:rule);
+    label(text,r.x+(r.width-textWidth(text,16,0.35f))/2,r.y+5,16,hot?paper:accent,0.35f);
 }
 }
 double View::scale() const {
-    return std::max(1.0,std::min(GetScreenWidth()/112.0,(GetScreenHeight()-98)/78.0))*zoom;
+    return std::max(1.0,std::min(GetScreenWidth()/112.0,(GetScreenHeight()-190*uiScale())/78.0))*zoom;
 }
 Vector2 View::screen(Vec p) const {
     const double s=scale();
     return {static_cast<float>(std::clamp((p.x-center.x)*s+GetScreenWidth()*0.5,-1e7,1e7)),
-            static_cast<float>(std::clamp((center.y-p.y)*s+GetScreenHeight()*0.5,-1e7,1e7))};
+            static_cast<float>(std::clamp((center.y-p.y)*s+viewportCenterY(),-1e7,1e7))};
 }
 Vec View::world(Vector2 p) const {
     const double s=scale();
-    return {center.x+(p.x-GetScreenWidth()*0.5)/s,center.y-(p.y-GetScreenHeight()*0.5)/s};
+    return {center.x+(p.x-GetScreenWidth()*0.5)/s,center.y-(p.y-viewportCenterY())/s};
 }
 void View::zoomAt(Vector2 p,double wheel) {
     auto anchor=world(p);
     zoom=std::clamp(zoom*std::pow(1.16,wheel),0.015,18.0);
     center=center+anchor-world(p);
 }
-Color ink(unsigned i) {
-    constexpr std::array<Color,6> inks{{
-        {255,216,157,255}, {161,236,212,255}, {182,180,251,255},
-        {160,208,250,255}, {249,173,187,255}, {237,200,155,255}}};
-    return inks[i%inks.size()];
+Color ink(unsigned i,int palette) {
+    constexpr std::array<std::array<Color,6>,4> inks{{
+        {{{255,216,157,255},{161,236,212,255},{182,180,251,255},{160,208,250,255},{249,173,187,255},{237,200,155,255}}},
+        {{{255,220,163,255},{233,174,120,255},{240,116,112,255},{186,147,127,255},{247,187,170,255},{233,211,172,255}}},
+        {{{207,239,250,255},{129,220,223,255},{150,163,248,255},{129,185,235,255},{162,224,184,255},{197,211,225,255}}},
+        {{{255,249,230,255},{208,224,213,255},{222,212,244,255},{183,209,224,255},{236,202,199,255},{224,216,182,255}}}
+    }};
+    return inks[static_cast<std::size_t>(std::clamp(palette,0,3))][i%6];
+}
+Color field(int palette) {
+    constexpr std::array<Color,4> backgrounds{{{6,9,13,255},{13,8,8,255},{5,10,16,255},{11,12,15,255}}};
+    return backgrounds[static_cast<std::size_t>(std::clamp(palette,0,3))];
 }
 void loadType() {
     textFont=LoadFontFromMemory(".ttf",textBytes,sizeof textBytes,40,nullptr,95);
@@ -71,9 +90,10 @@ void label(const char* text,float x,float y,int size,Color c,float tracking) {
 int textWidth(const char* s,int size,float tracking) {
     return static_cast<int>(MeasureTextEx(textFont,s,static_cast<float>(size),tracking).x);
 }
-void drawGarden(const World& w,const View& view,int selected) {
+void drawGarden(const World& w,const View& view,int selected,int palette) {
     // A soft-edged ribbon in screen pixels: the camera never changes the ink width.
     // Neighbouring strips share their vertices, so bends have neither cracks nor caps.
+    const auto origin=w.origin();
     constexpr std::array<float,6> widths{-2.7f,-1.05f,-0.30f,0.30f,1.05f,2.7f};
     constexpr std::array<float,6> opacity{0,0.15f,1,1,0.15f,0};
     rlSetTexture(0);
@@ -81,21 +101,26 @@ void drawGarden(const World& w,const View& view,int selected) {
     for(std::size_t n=0;n<w.bodies().size();++n) {
         const auto& b=w.bodies()[n]; const auto& path=w.trail(n);
         if(!path.size()) continue;
-        const Color col=ink(b.ink);
+        const Color col=ink(b.ink,palette);
         Vector2 a=view.screen(path[0]),previousNormal{};
         auto stamp=[&](Vector2 p,Vector2 normal,std::size_t k,float strength) {
             rlColor4ub(col.r,col.g,col.b,static_cast<unsigned char>(strength*opacity[k]));
             rlVertex2f(p.x+normal.x*widths[k],p.y+normal.y*widths[k]);
         };
         bool first=true;
-        float startAlpha=32;
-        for(std::size_t j=1;j<=path.size();++j) {
-            Vector2 z=view.screen(j==path.size()?b.position:path[j]);
+        // Long exposures retain 6x more samples but old geometry is thinned.
+        // Keep the latest 960 samples intact and every fourth older one.
+        const std::size_t old=path.size()>trailCapacity?path.size()-trailCapacity:0;
+        const float base=w.longExposure()?14.f:22.f;
+        const float span=w.longExposure()?156.f:192.f;
+        float startAlpha=base;
+        for(std::size_t j=1;j<=path.size();j=std::min(path.size()+1,j+(j<old?4:1))) {
+            Vector2 z=view.screen(j==path.size()?b.position-origin:path[j]);
             float dx=z.x-a.x,dy=z.y-a.y,len=std::hypot(dx,dy);
             if(len<0.42f) continue;
             const Vector2 normal{-dy/len,dx/len};
             if(first){previousNormal=normal;first=false;}
-            const float strength=32+182*static_cast<float>(j)/static_cast<float>(path.size());
+            const float strength=base+span*static_cast<float>(j)/static_cast<float>(path.size());
             if(onscreen(a,z)) {
                 rlCheckRenderBatchLimit(20);
                 for(std::size_t k=0;k+1<widths.size();++k) {
@@ -108,7 +133,7 @@ void drawGarden(const World& w,const View& view,int selected) {
     }
     rlEnd();
     for(std::size_t i=0;i<w.bodies().size();++i) {
-        const auto& b=w.bodies()[i]; auto p=view.screen(b.position); auto c=ink(b.ink);
+        const auto& b=w.bodies()[i]; auto p=view.screen(b.position-origin); auto c=ink(b.ink,palette);
         if(!onscreen(p,p)) continue;
         const float r=2.2f+1.12f*static_cast<float>(std::log1p(b.mass));
         // A small local halo, never a full-screen bloom.
@@ -117,6 +142,25 @@ void drawGarden(const World& w,const View& view,int selected) {
         DrawCircleV(p,std::max(1.1f,r*.42f),{252,248,232,248});
         if(static_cast<int>(i)==selected)
             DrawRing(p,r+5,r+6,25,326,48,alpha(c,180));
+    }
+}
+void drawPreview(std::span<const Vec> points,const View& view,Color c) {
+    // A dotted engraving, visually distinct from accumulated ink.
+    if(points.size()<2) return;
+    Vector2 last=view.screen(points.front());
+    float until=0;
+    for(std::size_t i=1;i<points.size();++i) {
+        const auto p=view.screen(points[i]);
+        const float dx=p.x-last.x,dy=p.y-last.y,len=std::hypot(dx,dy);
+        // Extremely far predictions must not generate an unbounded dash loop.
+        if(len>0 && len<4.f*std::hypot(GetScreenWidth(),GetScreenHeight()) && onscreen(last,p)) {
+            for(float d=until;d<len;d+=8) {
+                const Vector2 q{last.x+dx*d/len,last.y+dy*d/len};
+                if(onscreen(q,q)) DrawCircleV(q,1.05f,alpha(c,175));
+            }
+            until=std::fmod(until-len,8.f);if(until<0) until+=8;
+        } else until=0;
+        last=p;
     }
 }
 void arrow(Vector2 a,Vector2 b,Color c) {
@@ -128,48 +172,79 @@ void arrow(Vector2 a,Vector2 b,Color c) {
     DrawLineEx(b,{b.x-8*ux-4*uy,b.y-8*uy+4*ux},1.3f,c);
 }
 Action hudHit(Vector2 p) {
-    for(int i=0;i<7;++i) if(CheckCollisionPointRec(p,button(i)))
-        return std::array{Action::pause,Action::speed,Action::help,Action::star,Action::planet,Action::fit,Action::restore}[i];
+    constexpr std::array actions{Action::pause,Action::speed,Action::help,Action::star,Action::planet,
+        Action::fit,Action::restore,Action::palette,Action::frame,Action::exposure,Action::next,Action::erase};
+    for(std::size_t i=0;i<actions.size();++i)
+        if(CheckCollisionPointRec(logical(p),button(static_cast<int>(i)))) return actions[i];
     return Action::none;
 }
+Rectangle guideRect() {
+    return {logicalWidth()-margin-408,134,408,397};
+}
+bool hudOccludes(Vector2 p,bool help) {
+    p=logical(p);
+    return p.y<126 || p.y>logicalHeight()-65 || (help && CheckCollisionPointRec(p,guideRect()));
+}
 void drawHud(const Hud& s) {
-    const int w=GetScreenWidth(),h=GetScreenHeight();
-    // Field notes sit on the margins; the plate itself has no background decoration.
-    const int x=margin;
-    line(x,22,x+26,ink(1)); line(x+31,22,x+73,rule);
+    const float w=logicalWidth(),h=logicalHeight(),x=margin;
+    BeginMode2D(Camera2D{{},{},0,uiScale()});
+    const auto accent=ink(1,s.palette);
+    // Quiet typographic margins; the instrument controls occupy a single narrow strip.
+    line(x,22,x+26,accent); line(x+31,22,x+73,rule);
     DrawTextEx(folioFont,"Gravity Garden",{static_cast<float>(x),26},40,0.4f,paper);
     label("AN ATLAS OF ORBITS",x+2,71,13,dim,2.0f);
-    char info[96];
+    char info[112];
     if(s.study>=0) std::snprintf(info,sizeof(info),"PLATE  %02d   /   %s",s.study+1,s.title);
     else std::snprintf(info,sizeof(info),"OPEN PLATE   /   %s",s.title);
     label(info,w-margin-textWidth(info,17),34,17,paper);
     std::snprintf(info,sizeof(info),"%02d BODIES   .   %g x",s.bodyCount,s.speed);
     label(info,w-margin-textWidth(info,15),59,15,middle);
+    badge(3,"Star [T]",ink(0,s.palette),s.selected<0&&s.mass>=40);
+    badge(4,"Planet [P]",accent,s.selected<0&&s.mass<40);
+    badge(5,"Fit [F]");
+    badge(6,"Original");
+    badge(7,paletteNames[s.palette],accent);
+    badge(8,s.reference==Reference::inertial?"Inertial [B]":s.reference==Reference::barycentric?"Mass center [B]":"Follow [B]",accent,s.reference!=Reference::inertial);
+    badge(9,s.longExposure?"Long [L]":"Fade [L]",accent,s.longExposure);
+    badge(10,"Study >");
+    badge(11,"Clear ink");
     line(x,h-65,w-margin,rule);
-    DrawCircle(x+4,h-36,3.8f,ink(s.color));
+    DrawCircle(x+4,h-36,3.8f,ink(s.color,s.palette));
     std::snprintf(info,sizeof(info),"%s  /  MASS %.3g",s.selected<0?(s.mass>=40?"STAR":"PLANET"):"SELECTED",s.mass);
     label(info,x+17,h-49,17,paper,0.8f);
-    label(!*s.message?(s.selected<0?"Drag empty space to launch":"V-drag to set velocity"):s.message,
+    label(!*s.message?(s.selected<0?"Drag empty space to launch":"V-drag velocity / Shift-drag move"):s.message,
         x+17,h-29,16,middle,0.4f);
-    badge(3,"Star [T]");badge(4,"Planet [P]");badge(5,"Fit [F]");badge(6,"Original");
     badge(0,s.paused?"Resume":"Pause"); badge(1,"Speed"); badge(2,s.help?"Close [H]":"Guide [H]");
     if(s.help) {
-        const float right=static_cast<float>(w-margin), left=right-346,top=90;
-        DrawRectangleRec({left,top,346,338},panel);
-        DrawRectangleLinesEx({left,top,346,338},1,rule);
-        label("FIELD GUIDE",left+17,top+16,16,paper,2);
-        line(left+17,top+41,right-17,rule);
-        constexpr std::array<std::pair<const char*,const char*>,12> rows{{
-            {"Left drag","Plant + set velocity"},{"V / Alt + drag","Change its velocity"},
-            {"Shift + drag body","Move body"},{"Right drag / wheel","Pan / zoom"},
-            {"T / P  /  [ ] M","Star / planet / mass"},{"Space  /  - +","Pause / time scale"},
-            {"Delete  /  Esc","Remove / deselect"},{"R / Shift-R / U","Edit / study / undo"},
-            {"1  2  3","Load a study"},{"N  /  F","Blank / fit and pause"},
-            {"Tab  /  H","Hide UI / guide"},{"F11  /  Q","Borderless / quit"}}};
-        float y=top+55;
+        const auto rect=guideRect();
+        const float left=rect.x,top=rect.y,right=left+rect.width;
+        DrawRectangleRec(rect,panel);
+        DrawRectangleLinesEx(rect,1,rule);
+        label("FIELD GUIDE",left+17,top+14,16,paper,2);
+        line(left+17,top+38,right-17,rule);
+        constexpr std::array<std::pair<const char*,const char*>,17> rows{{
+            {"Left drag empty","Plant + set launch velocity"},
+            {"Click body","Select without changing velocity"},
+            {"V / Alt + drag","Set selected body's velocity"},
+            {"Shift + drag","Move a body"},
+            {"T / P  /  [ ] M","Star / planet / mass adjustment"},
+            {"Right drag / wheel","Pan / zoom"},
+            {"F  /  R","Fit + pause / last edit checkpoint"},
+            {"Shift + R / U","Original study / undo edit"},
+            {"1 - 5  /  N","Load a study / blank canvas"},
+            {"B  /  G","Cycle frame / follow selection"},
+            {"K  /  L","Palette / exposure length"},
+            {"C","Clear ink (keep bodies)"},
+            {"Space  /  - +","Pause / time scale"},
+            {"Delete  /  Esc","Remove / deselect or cancel"},
+            {"Tab  /  H","Hide UI / guide"},
+            {"F11","Borderless window"},
+            {"Q","Quit"}}};
+        float y=top+47;
         for(auto [key,value]:rows) {
-            label(key,left+17,y,16,ink(1),0.3f); label(value,left+162,y,16,paper,0.3f); y+=23;
+            label(key,left+17,y,14,accent,0.3f); label(value,left+158,y,14,paper,0.3f); y+=20;
         }
     }
+    EndMode2D();
 }
 } // namespace gg

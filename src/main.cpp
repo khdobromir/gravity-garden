@@ -17,7 +17,7 @@ class App {
     World scene=specimen(0);
     View camera;
     Clock clock;
-    int study=0, originalStudy=0, selected=-1, rate=2;
+    int study=0, originalStudy=0, selected=-1, rate=2, palette=0;
     static constexpr std::array<double,5> speeds{0.25,0.5,1,2,4};
     double plantMass=1;
     unsigned nextInk=1;
@@ -28,37 +28,51 @@ class App {
     std::optional<Snapshot> baseline, undo;
     std::string notice;
     double noticeUntil=0;
+    std::vector<Vec> preview;
+    std::optional<Vec> previewVelocity;
+    double previewAt=0;
+
+    // View is expressed in the current drawing reference. Convert the pointer
+    // back to the inertial coordinate system used by the integrator.
+    Vec world(Vector2 p) const { return camera.world(p)+scene.origin(); }
+    void cancelDrag() {
+        drag=Gesture::none; preview.clear();previewVelocity.reset();
+    }
+    unsigned plantingInk() const { return plantMass>=40?0u:nextInk; }
 
     Snapshot snapshot() const { return {scene.bodies().begin(),scene.bodies().end()}; }
     void restore(const Snapshot& snapshot) {
         scene.clear();
         for(auto b:snapshot) scene.add(b);
-        selected=-1; drag=Gesture::none; clock.reset();
+        selected=-1; cancelDrag(); clock.reset();
     }
     void edited(Snapshot before) {
         undo=std::move(before); baseline=snapshot(); study=-1;
     }
     void say(const char* line) { notice=line;noticeUntil=GetTime()+2.3; }
     void preset(int i) {
-        scene=specimen(i); study=originalStudy=i; selected=-1; baseline.reset();undo.reset();
-        camera={}; drag=Gesture::none; clock.reset();paused=false; nextInk=1;
+        const bool longer=scene.longExposure();
+        scene=specimen(i); scene.setExposure(longer);
+        study=originalStudy=i; selected=-1; baseline.reset();undo.reset();
+        camera={}; cancelDrag(); clock.reset();paused=false; nextInk=1;
         say("Study loaded");
     }
     void fit() {
         paused=true; clock.reset();
         camera={};
         if(scene.bodies().empty()) return;
-        Vec lo=scene.bodies().front().position, hi=lo;
+        Vec lo=scene.relative(scene.bodies().front().position), hi=lo;
         for(const auto& b:scene.bodies()) {
-            lo.x=std::min(lo.x,b.position.x);lo.y=std::min(lo.y,b.position.y);
-            hi.x=std::max(hi.x,b.position.x);hi.y=std::max(hi.y,b.position.y);
+            const auto p=scene.relative(b.position);
+            lo.x=std::min(lo.x,p.x);lo.y=std::min(lo.y,p.y);
+            hi.x=std::max(hi.x,p.x);hi.y=std::max(hi.y,p.y);
         }
         const Vec middle=lo*0.5+hi*0.5, span=hi-lo;
         const double z=std::min({1.6,90.0/std::max(1.0,span.x),58.0/std::max(1.0,span.y)});
         if(z<0.015 || !std::isfinite(z)) {
             const auto bodies=scene.bodies();
             const auto& focus=selected>=0?bodies[selected]:*std::ranges::max_element(bodies,{},&Body::mass);
-            camera.center=focus.position;
+            camera.center=scene.relative(focus.position);
             say("System dispersed . centered on one body");
         } else {
             camera.center=middle;camera.zoom=z;
@@ -68,7 +82,7 @@ class App {
     int hit(Vector2 mouse) const {
         int result=-1; float best=15*15;
         for(std::size_t i=0;i<scene.bodies().size();++i) {
-            const auto p=camera.screen(scene.bodies()[i].position);
+            const auto p=camera.screen(scene.relative(scene.bodies()[i].position));
             const float dx=p.x-mouse.x,dy=p.y-mouse.y,r2=dx*dx+dy*dy;
             if(r2<best) {best=r2;result=static_cast<int>(i);}
         }
@@ -87,7 +101,11 @@ class App {
         if(selected<0) plantMass=m;
         else {
             auto before=snapshot(); auto b=scene.bodies()[selected]; b.mass=m;
-            if(scene.edit(selected,b)) edited(std::move(before));
+            const auto origin=scene.origin();
+            if(scene.edit(selected,b)) {
+                camera.center=camera.center+origin-scene.origin();
+                edited(std::move(before));
+            }
         }
     }
     static Vec launchVelocity(Vec d) {
@@ -95,15 +113,57 @@ class App {
         return d*(magnitude>0?std::min(0.65,60.0/magnitude):0);
     }
     bool overOverlay(Vector2 mouse) const {
-        return hud && help && CheckCollisionPointRec(mouse,{static_cast<float>(GetScreenWidth()-370),90,346,338});
+        return hud && hudOccludes(mouse,help);
+    }
+    void chooseReference(Reference r) {
+        const auto old=scene.origin();
+        if(r==Reference::following && selected<0) {say("Select a body to follow");return;}
+        if(!scene.setReference(r,selected<0?0:static_cast<std::size_t>(selected))) return;
+        // Anchor the new moving reference at its origin; retain useful scale.
+        camera.center=r==Reference::inertial?camera.center+old:Vec{};
+        if(r==Reference::following) say("Following selection . new ink");
+        else if(r==Reference::barycentric) say("Mass center . new ink");
+        else say("Inertial frame . new ink");
+    }
+    void cycleReference() {
+        const auto r=scene.reference();
+        if(r==Reference::inertial) chooseReference(Reference::barycentric);
+        else if(r==Reference::barycentric && selected>=0) chooseReference(Reference::following);
+        else {
+            chooseReference(Reference::inertial);
+            if(r==Reference::barycentric) say("Inertial . select + G to follow");
+        }
+    }
+    bool moved(Vector2 mouse) const {
+        return std::hypot(mouse.x-startPx.x,mouse.y-startPx.y)>3;
+    }
+    Body hypothetical(Vector2 mouse) const {
+        const Vec v=moved(mouse)?launchVelocity(world(mouse)-start):Vec{};
+        if(drag==Gesture::plant) return {start,v,plantMass,plantingInk()};
+        auto b=scene.bodies()[selected]; b.velocity=v; return b;
+    }
+    void refreshPreview(Vector2 mouse) {
+        if(drag!=Gesture::plant && drag!=Gesture::velocity) return;
+        const auto b=hypothetical(mouse);
+        const double now=GetTime();
+        if(!previewVelocity || (b.velocity!=*previewVelocity && now>=previewAt+1.0/15.0)) {
+            preview=scene.predict(b,drag==Gesture::velocity?std::optional{static_cast<std::size_t>(selected)}:std::nullopt);
+            previewVelocity=b.velocity; previewAt=now;
+        }
+    }
+    bool hasVisibleBody() const {
+        for(auto b:scene.bodies()) {
+            auto p=camera.screen(scene.relative(b.position));
+            if(p.x>=0&&p.x<=GetScreenWidth()&&p.y>=0&&p.y<=GetScreenHeight()) return true;
+        }
+        return false;
     }
 public:
     bool frame() {
         const Vector2 mouse=GetMousePosition();
-        const int h=GetScreenHeight();
         if(IsKeyPressed(KEY_Q)) return false;
         if(IsKeyPressed(KEY_F11)) {
-            drag=Gesture::none;
+            cancelDrag();
             if(IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE)) {
                 ToggleBorderlessWindowed();
                 if(remaximize) MaximizeWindow();
@@ -113,16 +173,16 @@ public:
                 ToggleBorderlessWindowed();
             }
         }
-        if(IsWindowResized()) drag=Gesture::none;
+        if(IsWindowResized()) cancelDrag();
         if(IsKeyPressed(KEY_TAB)) {hud=!hud; help=false;}
         if(IsKeyPressed(KEY_H)) {hud=true; help=!help;}
         if(IsKeyPressed(KEY_ESCAPE)) {
-            if(drag!=Gesture::none) drag=Gesture::none;
+            if(drag!=Gesture::none) cancelDrag();
             else if(help) help=false;
             else selected=-1;
         }
-        if(!IsWindowFocused() && drag!=Gesture::none) drag=Gesture::none;
-        auto button=(hud && !overOverlay(mouse))?hudHit(mouse):Action::none;
+        if(!IsWindowFocused() && drag!=Gesture::none) cancelDrag();
+        auto button=hud?hudHit(mouse):Action::none;
         const bool click=IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
         if(drag==Gesture::none) {
             if(IsKeyPressed(KEY_SPACE) || (click&&button==Action::pause)) paused=!paused;
@@ -130,7 +190,20 @@ public:
             if(click&&button==Action::help) help=!help;
             if(IsKeyPressed(KEY_EQUAL)||IsKeyPressed(KEY_KP_ADD)) rate=std::min(4,rate+1);
             if(IsKeyPressed(KEY_MINUS)||IsKeyPressed(KEY_KP_SUBTRACT)) rate=std::max(0,rate-1);
-            for(int i=0;i<3;++i) if(IsKeyPressed(KEY_ONE+i)) preset(i);
+            for(int i=0;i<static_cast<int>(titles.size());++i) if(IsKeyPressed(KEY_ONE+i)) preset(i);
+            if(click&&button==Action::next) preset((originalStudy+1)%static_cast<int>(titles.size()));
+            if(IsKeyPressed(KEY_K)||(click&&button==Action::palette)) {
+                palette=(palette+1)%static_cast<int>(paletteNames.size());say(paletteNames[palette]);
+            }
+            if(IsKeyPressed(KEY_B)||(click&&button==Action::frame)) cycleReference();
+            if(IsKeyPressed(KEY_G)) chooseReference(Reference::following);
+            if(IsKeyPressed(KEY_L)||(click&&button==Action::exposure)) {
+                scene.setExposure(!scene.longExposure());
+                say(scene.longExposure()?"Long exposure . up to 192 seconds":"Fading ink . up to 32 seconds");
+            }
+            if(IsKeyPressed(KEY_C)||(click&&button==Action::erase)) {
+                scene.clearTraces();say("Ink cleared . bodies kept");
+            }
             if(IsKeyPressed(KEY_N)) {
                 auto before=snapshot(); scene.clear(); selected=-1;
                 edited(std::move(before)); camera={}; clock.reset(); paused=true;
@@ -153,7 +226,9 @@ public:
                 selected=-1;plantMass=1;say("Planet brush . drag empty space");
             }
             if(selected>=0 && (IsKeyPressed(KEY_DELETE)||IsKeyPressed(KEY_BACKSPACE))) {
-                auto before=snapshot(); scene.remove(selected); selected=-1;
+                auto before=snapshot(); const auto old=scene.origin();
+                scene.remove(selected); selected=-1;
+                camera.center=camera.center+old-scene.origin();
                 edited(std::move(before)); say("Body removed");
             }
             changeMass();
@@ -163,8 +238,8 @@ public:
                     const auto d=GetMouseDelta();camera.center=camera.center+Vec{-d.x,d.y}*(1/camera.scale());
                 }
             }
-            if(click && button==Action::none && !overOverlay(mouse) && (!hud || mouse.y<h-64)) {
-                selected=hit(mouse); start=camera.world(mouse);startPx=mouse;
+            if(click && button==Action::none && !overOverlay(mouse)) {
+                selected=hit(mouse); start=world(mouse);startPx=mouse;previewVelocity.reset();
                 if(selected>=0) {
                     if(IsKeyDown(KEY_LEFT_SHIFT)||IsKeyDown(KEY_RIGHT_SHIFT)) drag=Gesture::move;
                     else if(IsKeyDown(KEY_V)||IsKeyDown(KEY_LEFT_ALT)||IsKeyDown(KEY_RIGHT_ALT)) drag=Gesture::velocity;
@@ -175,19 +250,17 @@ public:
             }
         }
         if(IsMouseButtonReleased(MOUSE_BUTTON_LEFT) && drag!=Gesture::none) {
-            const auto end=camera.world(mouse); auto before=snapshot();
-            const Vec v=launchVelocity(end-start);
-            const bool moved=std::hypot(mouse.x-startPx.x,mouse.y-startPx.y)>3;
+            const auto end=world(mouse); auto before=snapshot();
             if(drag==Gesture::plant) {
-                if(scene.add({start,moved?v:Vec{},plantMass,plantMass>=40?0u:nextInk})) {
+                if(scene.add(hypothetical(mouse))) {
                     nextInk=nextInk%5+1; edited(std::move(before));say("Body planted");
                 }
-            } else if((moved || drag==Gesture::velocity) && selected>=0) {
+            } else if((moved(mouse) || drag==Gesture::velocity) && selected>=0) {
                 auto b=scene.bodies()[selected];
-                if(drag==Gesture::move) b.position=b.position+(end-start); else b.velocity=moved?v:Vec{};
+                if(drag==Gesture::move) b.position=b.position+(end-start); else b=hypothetical(mouse);
                 if(scene.edit(selected,b)) {edited(std::move(before));say("Arrangement updated");}
             }
-            drag=Gesture::none;
+            cancelDrag();
         }
         if(!paused && drag==Gesture::none) {
             const int steps=clock.consume(GetFrameTime(),speeds[rate]);
@@ -197,32 +270,31 @@ public:
         }
         SetMouseCursor(button!=Action::none?MOUSE_CURSOR_POINTING_HAND:MOUSE_CURSOR_DEFAULT);
         BeginDrawing();
-        ClearBackground({6,9,13,255});
-        drawGarden(scene,camera,hud?selected:-1);
+        ClearBackground(field(palette));
+        drawGarden(scene,camera,hud?selected:-1,palette);
         if(drag!=Gesture::none) {
-            auto color=ink(selected<0?(plantMass>=40?0u:nextInk):scene.bodies()[selected].ink);
+            auto color=ink(selected<0?plantingInk():scene.bodies()[selected].ink,palette);
+            refreshPreview(mouse);
+            drawPreview(preview,camera,color);
             DrawRing(startPx,4,5,0,360,32,color);
             arrow(startPx,mouse,color);
             if(hud) {
-                char cue[64];auto v=launchVelocity(camera.world(mouse)-start);
+                char cue[64];auto v=launchVelocity(world(mouse)-start);
                 if(drag==Gesture::move) std::snprintf(cue,sizeof(cue),"MOVE");
-                else std::snprintf(cue,sizeof(cue),"v  %.2f",std::hypot(v.x,v.y));
-                label(cue,mouse.x+12,mouse.y-18,14,color);
+                else std::snprintf(cue,sizeof(cue),"v  %.2f  /  4s preview",moved(mouse)?std::hypot(v.x,v.y):0.0);
+                const float cx=std::clamp(mouse.x+12,0.f,std::max(0.f,GetScreenWidth()-textWidth(cue,14)-8.f));
+                const float cy=std::clamp(mouse.y-18,0.f,std::max(0.f,GetScreenHeight()-20.f));
+                label(cue,cx,cy,14,color);
             }
         }
         if(hud) {
-            bool visible=false;
-            for(const auto& b:scene.bodies()) {
-                auto p=camera.screen(b.position);
-                visible=visible||(p.x>=0&&p.x<=GetScreenWidth()&&p.y>=0&&p.y<=GetScreenHeight());
-            }
-            if(!help&&drag==Gesture::none&&!scene.bodies().empty()&&!visible) {
+            if(!help&&drag==Gesture::none&&!scene.bodies().empty()&&!hasVisibleBody()) {
                 constexpr const char* text="Outside the plate . F to fit and pause";
-                label(text,(GetScreenWidth()-textWidth(text,17))/2.f,GetScreenHeight()/2.f,17,ink(1));
+                label(text,(GetScreenWidth()-textWidth(text,17))/2.f,GetScreenHeight()/2.f,17,ink(1,palette));
             }
             drawHud({study>=0?titles[study]:"Custom",study,selected,static_cast<int>(scene.bodies().size()),
-                selected<0?(plantMass>=40?0u:nextInk):scene.bodies()[selected].ink,
-                selected<0?plantMass:scene.bodies()[selected].mass,speeds[rate],paused,help,
+                selected<0?plantingInk():scene.bodies()[selected].ink,
+                selected<0?plantMass:scene.bodies()[selected].mass,speeds[rate],paused,help,palette,scene.reference(),scene.longExposure(),
                 GetTime()<noticeUntil?notice.c_str():""});
         }
         EndDrawing();
@@ -258,7 +330,7 @@ int main(int argc, char** argv) {
         if(auto monitor=glfwGetPrimaryMonitor()) {
             int x{},y{},w{},h{};
             glfwGetMonitorWorkarea(monitor,&x,&y,&w,&h);
-            if(w>0 && h>0) {width=std::max(650,w-80);height=std::max(480,h-90);}
+            if(w>0 && h>0) {width=std::max(860,w-80);height=std::max(600,h-90);}
         }
     }
     // X11 coordinates are framebuffer pixels. Do not double-scale them with
@@ -270,7 +342,7 @@ int main(int argc, char** argv) {
     SetConfigFlags(flags);
     InitWindow(width,height,"Gravity Garden");
     if(!IsWindowReady()) return 1;
-    if(!renderCheck) {SetWindowMinSize(650,480); MaximizeWindow();}
+    if(!renderCheck) {SetWindowMinSize(860,600); MaximizeWindow();}
     SetExitKey(KEY_NULL);
     SetTargetFPS(60);
     loadType();

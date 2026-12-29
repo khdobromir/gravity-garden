@@ -12,8 +12,11 @@ struct View {
     [[nodiscard]] Vec world(Vector2 p) const;
     void zoomAt(Vector2 p, double wheel);
 };
-Color ink(unsigned index);
-void drawGarden(const World& world, const View& view, int selected);
+inline constexpr std::array<const char*,4> paletteNames{"Aurora","Ember","Pelagic","Porcelain"};
+Color ink(unsigned index, int palette=0);
+Color field(int palette);
+void drawGarden(const World& world, const View& view, int selected, int palette);
+void drawPreview(std::span<const Vec> points, const View& view, Color color);
 void arrow(Vector2 start, Vector2 end, Color color);
 void loadType();
 void unloadType();
@@ -25,9 +28,15 @@ struct Hud {
     unsigned color;
     double mass, speed;
     bool paused, help;
+    int palette;
+    Reference reference;
+    bool longExposure;
     const char* message;
 };
-enum class Action { none, pause, speed, help, star, planet, fit, restore };
+enum class Action { none, pause, speed, help, star, planet, fit, restore,
+                    palette, frame, exposure, next, erase };
 Action hudHit(Vector2 p);
+Rectangle guideRect();
+bool hudOccludes(Vector2 p, bool help);
 void drawHud(const Hud& hud);
 } // namespace gg
