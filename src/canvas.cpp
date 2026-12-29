@@ -81,18 +81,21 @@ int mediumWidth(const char* text,int size,float tracking=.35f) {
 constexpr Color paper{224,231,232,255}, middle{174,188,194,255}, dim{139,157,166,255};
 constexpr Color rule{52,65,73,230}, panel{12,18,23,248};
 Color alpha(Color c,int a) { c.a=static_cast<unsigned char>(std::clamp(a,0,255)); return c; }
-bool onscreen(Vector2 p,Vector2 q) {
-    return !(std::max(p.x,q.x)<-12 || std::min(p.x,q.x)>GetScreenWidth()+12
-          || std::max(p.y,q.y)<-12 || std::min(p.y,q.y)>GetScreenHeight()+12);
+bool onscreen(Vector2 p,Vector2 q,const View& view) {
+    return !(std::max(p.x,q.x)<-12 || std::min(p.x,q.x)>view.pixelWidth()+12
+          || std::max(p.y,q.y)<-12 || std::min(p.y,q.y)>view.pixelHeight()+12);
 }
 constexpr int margin=24;
-float uiScale() {
-    return std::clamp(std::min(GetScreenWidth()/1280.f,GetScreenHeight()/800.f),1.f,1.35f);
+float uiScale(int width,int height) {
+    return std::clamp(std::min(width/1280.f,height/800.f),1.f,1.35f);
 }
+float uiScale() {return uiScale(GetScreenWidth(),GetScreenHeight());}
 float logicalWidth() {return GetScreenWidth()/uiScale();}
 float logicalHeight() {return GetScreenHeight()/uiScale();}
 Vector2 logical(Vector2 p) {const float s=uiScale();return {p.x/s,p.y/s};}
-float viewportCenterY() {return GetScreenHeight()*0.5f+30.f*uiScale();}
+float viewportCenterY(const View& view) {
+    return view.pixelHeight()*0.5f+30.f*uiScale(view.pixelWidth(),view.pixelHeight());
+}
 // Two editorial tool rows; no fixed-resolution surface is stretched.
 constexpr std::array<float,9> toolWidths{72,80,62,81,104,121,96,71,77};
 Rectangle button(int i) {
@@ -175,17 +178,19 @@ void clippedLabel(std::string text,float x,float y,float maxWidth,int size,Color
 }
 
 }
+int View::pixelWidth() const {return width>0?width:GetScreenWidth();}
+int View::pixelHeight() const {return height>0?height:GetScreenHeight();}
 double View::scale() const {
-    return std::max(1.0,std::min(GetScreenWidth()/112.0,(GetScreenHeight()-190*uiScale())/78.0))*zoom;
+    return std::max(1.0,std::min(pixelWidth()/112.0,(pixelHeight()-190*uiScale(pixelWidth(),pixelHeight()))/78.0))*zoom;
 }
 Vector2 View::screen(Vec p) const {
     const double s=scale();
-    return {static_cast<float>(std::clamp((p.x-center.x)*s+GetScreenWidth()*0.5,-1e7,1e7)),
-            static_cast<float>(std::clamp((center.y-p.y)*s+viewportCenterY(),-1e7,1e7))};
+    return {static_cast<float>(std::clamp((p.x-center.x)*s+pixelWidth()*0.5,-1e7,1e7)),
+            static_cast<float>(std::clamp((center.y-p.y)*s+viewportCenterY(*this),-1e7,1e7))};
 }
 Vec View::world(Vector2 p) const {
     const double s=scale();
-    return {center.x+(p.x-GetScreenWidth()*0.5)/s,center.y-(p.y-viewportCenterY())/s};
+    return {center.x+(p.x-pixelWidth()*0.5)/s,center.y-(p.y-viewportCenterY(*this))/s};
 }
 void View::zoomAt(Vector2 p,double wheel) {
     auto anchor=world(p);
@@ -279,7 +284,7 @@ void ribbon(const View& view,std::size_t count,Point point,Color pigment,bool lo
         const Vector2 normal{-dy/len,dx/len};
         if(first){previousNormal=normal;first=false;}
         const float strength=base+span*static_cast<float>(j)/static_cast<float>(count);
-        if(onscreen(a,z)) {
+        if(onscreen(a,z,view)) {
             rlCheckRenderBatchLimit(20);
             for(std::size_t k=0;k+1<widths.size();++k) {
                 stamp(a,previousNormal,k,startAlpha); stamp(a,previousNormal,k+1,startAlpha);
@@ -321,12 +326,15 @@ void drawTrailsOnly(const World& w,const View& view,int palette) {
 }
 void drawGarden(const World& w,const View& view,int selected,int palette) {
     drawTrailsOnly(w,view,palette);
+    drawBodies(w,view,selected,palette);
+}
+void drawBodies(const World& w,const View& view,int selected,int palette) {
     const auto origin=w.origin();
     for(std::size_t i=0;i<w.bodies().size();++i) {
         const auto& b=w.bodies()[i];
         if(!b.style.showBody) continue;
         const auto p=view.screen(b.position-origin); const auto c=bodyInk(b,palette);
-        if(!onscreen(p,p)) continue;
+        if(!onscreen(p,p,view)) continue;
         const float r=2.2f+1.12f*static_cast<float>(std::log1p(b.mass));
         // A small local halo, never a full-screen bloom.
         DrawCircleGradient(static_cast<int>(p.x),static_cast<int>(p.y),r*2.7f,alpha(c,62),alpha(c,0));
@@ -345,10 +353,10 @@ void drawPreview(std::span<const Vec> points,const View& view,Color c) {
         const auto p=view.screen(points[i]);
         const float dx=p.x-last.x,dy=p.y-last.y,len=std::hypot(dx,dy);
         // Extremely far predictions must not generate an unbounded dash loop.
-        if(len>0 && len<4.f*std::hypot(GetScreenWidth(),GetScreenHeight()) && onscreen(last,p)) {
+        if(len>0 && len<4.f*std::hypot(view.pixelWidth(),view.pixelHeight()) && onscreen(last,p,view)) {
             for(float d=until;d<len;d+=8) {
                 const Vector2 q{last.x+dx*d/len,last.y+dy*d/len};
-                if(onscreen(q,q)) DrawCircleV(q,1.05f,alpha(c,175));
+                if(onscreen(q,q,view)) DrawCircleV(q,1.05f,alpha(c,175));
             }
             until=std::fmod(until-len,8.f);if(until<0) until+=8;
         } else until=0;
@@ -778,7 +786,7 @@ void drawChallengeMarks(const World& world,const View& view,const Challenge& c,
     const double scale=view.scale();
     for(std::size_t i=0;i<c.gates.size();++i) {
         const auto& gate=c.gates[i];const auto p=view.screen(gate.center);
-        if(!onscreen(p,p)) continue;
+        if(!onscreen(p,p,view)) continue;
         const float r=static_cast<float>(std::clamp(gate.radius*scale,3.,500.));
         const auto a=i<collected?70:i==collected?180:100;
         DrawRing(p,std::max(0.f,r-0.8f),r,0,360,48,alpha(col,a));
@@ -788,7 +796,7 @@ void drawChallengeMarks(const World& world,const View& view,const Challenge& c,
     if(!ready)return;
     for(int body:c.editable)if(body>=0&&static_cast<std::size_t>(body)<world.bodies().size()) {
         const auto& b=world.bodies()[body];const auto p=view.screen(world.relative(b.position));
-        if(!onscreen(p,p))continue;
+        if(!onscreen(p,p,view))continue;
         DrawRing(p,10,11,0,360,48,alpha(col,150));
         label("LAUNCH",p.x+14,p.y-9,14,alpha(col,214),.35f);
         const auto v=b.velocity;

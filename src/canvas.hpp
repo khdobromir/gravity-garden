@@ -8,6 +8,9 @@ namespace gg {
 struct View {
     Vec center{};
     double zoom=1;
+    int width=0,height=0; // zero uses the window, explicit dimensions for clean offscreen plates
+    [[nodiscard]] int pixelWidth() const;
+    [[nodiscard]] int pixelHeight() const;
     [[nodiscard]] double scale() const;
     [[nodiscard]] Vector2 screen(Vec p) const;
     [[nodiscard]] Vec world(Vector2 p) const;
@@ -18,6 +21,7 @@ Color ink(unsigned index, int palette=0);
 Color bodyInk(const Body& body, int palette);
 Color field(int palette);
 void drawGarden(const World& world, const View& view, int selected, int palette);
+void drawBodies(const World& world, const View& view, int selected, int palette);
 void drawTrailsOnly(const World& world, const View& view, int palette);
 void drawFrozenLayers(std::span<const FrozenLayer> layers, const View& view);
 void drawPreview(std::span<const Vec> points, const View& view, Color color);
