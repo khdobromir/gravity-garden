@@ -37,7 +37,7 @@ if(GARDEN_BUILD_APP)
   # Keep the executable self-contained; no runtime lookup of assets by cwd.
   set(generated "${CMAKE_CURRENT_BINARY_DIR}/generated")
   file(MAKE_DIRECTORY "${generated}")
-  foreach(face IN ITEMS text folio)
+  foreach(face IN ITEMS text text-medium folio)
     set(asset "${CMAKE_CURRENT_SOURCE_DIR}/assets/type/${face}.ttf")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${asset}")
     file(READ "${asset}" bytes HEX)
