@@ -1,6 +1,7 @@
 #include "canvas.hpp"
 #include <rlgl.h>
 #include <array>
+#include <cstdint>
 #include <cstdio>
 #include <string>
 
@@ -9,11 +10,75 @@ namespace {
 constexpr unsigned char textBytes[]{
 #include "text.inc"
 };
+constexpr unsigned char mediumBytes[]{
+#include "text-medium.inc"
+};
 constexpr unsigned char folioBytes[]{
 #include "folio.inc"
 };
-Font textFont{},folioFont{};
-constexpr Color paper{211,220,221,255}, middle{149,167,174,255}, dim{106,127,138,255};
+enum class Face { regular, medium, folio };
+struct Atlas {
+    Font font{};
+    Face face=Face::regular;
+    int pixels{};
+    std::uint64_t used{};
+};
+// Small, bounded LRU: native-size atlases are reused across ordinary frames
+// and as the drawable is resized. Do not retain one texture per window size.
+std::array<Atlas,24> atlases{};
+std::uint64_t atlasUse{};
+Font atlas(Face face,int pixels) {
+    for(auto& a:atlases) if(a.pixels==pixels && a.face==face) {
+        a.used=++atlasUse;return a.font;
+    }
+    auto& a=*std::ranges::min_element(atlases,{},&Atlas::used);
+    if(a.pixels) {
+        rlDrawRenderBatchActive(); // No pending vertices may reference the evicted texture.
+        UnloadFont(a.font);
+    }
+    const auto bytes=face==Face::regular?std::span<const unsigned char>{textBytes}:
+                     face==Face::medium?std::span<const unsigned char>{mediumBytes}:
+                                         std::span<const unsigned char>{folioBytes};
+    a={LoadFontFromMemory(".ttf",bytes.data(),static_cast<int>(bytes.size()),pixels,nullptr,95),
+       face,pixels,++atlasUse};
+    if(a.font.texture.id!=GetFontDefault().texture.id)
+        SetTextureFilter(a.font.texture,TEXTURE_FILTER_BILINEAR);
+    return a.font;
+}
+struct TypeRun {
+    Font font;
+    float size,tracking;
+    Vector2 scale;
+};
+TypeRun typeRun(Face face,int size,float tracking) {
+    // All current text uses an axis-aligned orthographic transform. Use the
+    // transform that is actually active: UI zoom and device scaling may
+    // differ, and XWayland must not be scaled by the compositor factor twice.
+    const auto model=rlGetMatrixModelview(),projection=rlGetMatrixProjection();
+    const Vector2 scale{
+        std::clamp(std::abs(model.m0*projection.m0)*GetRenderWidth()*.5f,.5f,4.f),
+        std::clamp(std::abs(model.m5*projection.m5)*GetRenderHeight()*.5f,.5f,4.f)};
+    const int pixels=std::clamp(static_cast<int>(std::lround(size*scale.y)),8,128);
+    // Exact native raster height and tracking on a whole-pixel grid. Only
+    // fractional transforms (e.g. anisotropic DPI) require resampling.
+    return {atlas(face,pixels),pixels/scale.y,std::round(tracking*scale.x)/scale.x,scale};
+}
+void drawType(Face face,const char* text,float x,float y,int size,Color color,float tracking) {
+    const auto r=typeRun(face,size,tracking);
+    DrawTextEx(r.font,text,{std::round(x*r.scale.x)/r.scale.x,std::round(y*r.scale.y)/r.scale.y},
+               r.size,r.tracking,color);
+}
+int typeWidth(Face face,const char* text,int size,float tracking) {
+    const auto r=typeRun(face,size,tracking);
+    return static_cast<int>(std::ceil(MeasureTextEx(r.font,text,r.size,r.tracking).x));
+}
+void mediumLabel(const char* text,float x,float y,int size,Color color,float tracking=.35f) {
+    drawType(Face::medium,text,x,y,size,color,tracking);
+}
+int mediumWidth(const char* text,int size,float tracking=.35f) {
+    return typeWidth(Face::medium,text,size,tracking);
+}
+constexpr Color paper{224,231,232,255}, middle{174,188,194,255}, dim{139,157,166,255};
 constexpr Color rule{52,65,73,230}, panel{12,18,23,248};
 Color alpha(Color c,int a) { c.a=static_cast<unsigned char>(std::clamp(a,0,255)); return c; }
 bool onscreen(Vector2 p,Vector2 q) {
@@ -44,7 +109,9 @@ void badge(int i,const char* text,Color accent=middle,bool active=false) {
     const bool hot=CheckCollisionPointRec(logical(GetMousePosition()),r);
     if(hot || active) DrawRectangleRec(r,{27,39,45,245});
     DrawRectangleLinesEx(r,1,active?accent:hot?middle:rule);
-    label(text,r.x+(r.width-textWidth(text,16,0.35f))/2,r.y+5,16,hot?paper:accent,0.35f);
+    const Face face=active?Face::medium:Face::regular;
+    drawType(face,text,r.x+(r.width-typeWidth(face,text,16,.0f))/2,r.y+5,
+             16,hot?paper:accent,.0f);
 }
 Rectangle modeButton(bool challenge=false) {
     return {logicalWidth()*0.5f-(challenge?77:136),43,154,29};
@@ -61,7 +128,9 @@ void control(Rectangle r,const char* text,Color accent=middle,bool active=false)
     const bool hot=CheckCollisionPointRec(logical(GetMousePosition()),r);
     if(hot||active) DrawRectangleRec(r,{27,39,45,245});
     DrawRectangleLinesEx(r,1,active?accent:hot?middle:rule);
-    label(text,r.x+(r.width-textWidth(text,16,0.35f))/2,r.y+5,16,hot?paper:accent,0.35f);
+    const Face face=active?Face::medium:Face::regular;
+    drawType(face,text,r.x+(r.width-typeWidth(face,text,16,.0f))/2,r.y+5,
+             16,hot?paper:accent,.0f);
 }
 Rectangle catalogPanel() {
     const float w=std::min(730.f,logicalWidth()-48),h=446.f;
@@ -151,17 +220,24 @@ Color field(int palette) {
     return backgrounds[static_cast<std::size_t>(std::clamp(palette,0,3))];
 }
 void loadType() {
-    textFont=LoadFontFromMemory(".ttf",textBytes,sizeof textBytes,40,nullptr,95);
-    folioFont=LoadFontFromMemory(".ttf",folioBytes,sizeof folioBytes,60,nullptr,95);
-    SetTextureFilter(textFont.texture,TEXTURE_FILTER_BILINEAR);
-    SetTextureFilter(folioFont.texture,TEXTURE_FILTER_BILINEAR);
+    // Warm common atlases; other sizes are created at their actual drawable size.
+    atlas(Face::regular,14);
+    atlas(Face::regular,16);
+    atlas(Face::medium,16);
+    atlas(Face::folio,40);
 }
-void unloadType() { UnloadFont(folioFont); UnloadFont(textFont); }
+void unloadType() {
+    for(auto& a:atlases) {
+        if(a.pixels) UnloadFont(a.font);
+        a={};
+    }
+    atlasUse=0;
+}
 void label(const char* text,float x,float y,int size,Color c,float tracking) {
-    DrawTextEx(textFont,text,{std::round(x),std::round(y)},static_cast<float>(size),tracking,c);
+    drawType(Face::regular,text,x,y,size,c,tracking);
 }
 int textWidth(const char* s,int size,float tracking) {
-    return static_cast<int>(MeasureTextEx(textFont,s,static_cast<float>(size),tracking).x);
+    return typeWidth(Face::regular,s,size,tracking);
 }
 namespace {
 // The caller supplies chronological samples plus a final endpoint. Frozen
@@ -298,7 +374,7 @@ Action hudHit(Vector2 p) {
     return Action::none;
 }
 Rectangle guideRect() {
-    return {logicalWidth()-margin-408,134,408,397};
+    return {logicalWidth()-margin-440,134,440,397};
 }
 bool hudOccludes(Vector2 p,bool help) {
     p=logical(p);
@@ -310,8 +386,8 @@ void drawHud(const Hud& s) {
     const auto accent=ink(1,s.palette);
     // Quiet typographic margins; the instrument controls occupy a single narrow strip.
     line(x,22,x+26,accent); line(x+31,22,x+73,rule);
-    DrawTextEx(folioFont,"Gravity Garden",{static_cast<float>(x),26},40,0.4f,paper);
-    label("AN ATLAS OF ORBITS",x+2,71,13,dim,2.0f);
+    drawType(Face::folio,"Gravity Garden",x,26,40,paper,.4f);
+    label("AN ATLAS OF ORBITS",x+2,70,14,dim,.7f);
     control(modeButton(),"Constellations [J]",accent);
     control(archiveButton(),"Archive [O]",accent);
     char info[112];
@@ -342,7 +418,7 @@ void drawHud(const Hud& s) {
         const float left=rect.x,top=rect.y,right=left+rect.width;
         DrawRectangleRec(rect,panel);
         DrawRectangleLinesEx(rect,1,rule);
-        label("FIELD GUIDE",left+17,top+14,16,paper,2);
+        mediumLabel("FIELD GUIDE",left+17,top+14,17,paper,.5f);
         line(left+17,top+38,right-17,rule);
         constexpr std::array<std::pair<const char*,const char*>,21> rows{{
             {"Left drag empty","Plant + set launch velocity"},
@@ -366,9 +442,9 @@ void drawHud(const Hud& s) {
             {"Tab  /  H","Hide UI / guide"},
             {"F11","Borderless window"},
             {"Q","Quit"}}};
-        float y=top+47;
+        float y=top+44;
         for(auto [key,value]:rows) {
-            label(key,left+17,y,14,accent,0.3f); label(value,left+158,y,14,paper,0.3f); y+=16;
+            label(key,left+15,y,14,accent,0.f); label(value,left+163,y,14,paper,0.f); y+=16;
         }
     }
     EndMode2D();
@@ -402,7 +478,8 @@ void instrumentKey(Rectangle r,const char* text,Color color,bool enabled=true) {
     const bool hot=enabled&&CheckCollisionPointRec(logical(GetMousePosition()),r);
     if(hot) DrawRectangleRec(r,{27,39,45,245});
     DrawRectangleLinesEx(r,1,hot?middle:rule);
-    label(text,r.x+(r.width-textWidth(text,16,0.f))*.5f,r.y+(r.height-16)*.5f,16,enabled?color:dim,0.f);
+    mediumLabel(text,r.x+(r.width-mediumWidth(text,16,0.f))*.5f,
+                r.y+(r.height-16)*.5f,16,enabled?color:dim,0.f);
 }
 } // namespace
 
@@ -430,17 +507,17 @@ void drawInspector(const Body& body,int selected,int count,int palette,std::opti
     DrawRectangleRec(r,panel);
     DrawRectangleLinesEx(r,1,rule);
     std::snprintf(text,sizeof text,"ATELIER  /  %02d OF %02d",selected+1,count);
-    label(text,r.x+14,r.y+9,12,middle,1.f);
-    DrawTextEx(folioFont,"Body inspector",{r.x+13,r.y+23},24,0.f,paper);
+    label(text,r.x+14,r.y+8,14,middle,.35f);
+    mediumLabel("Body inspector",r.x+13,r.y+26,20,paper,0.f);
     instrumentKey(ui.nav(0),"<",middle);
     instrumentKey(ui.nav(1),">",middle);
     instrumentKey(ui.nav(2),"x",middle);
     line(r.x+14,r.y+53,r.x+r.width-14,rule);
 
-    auto caption=[&](float y,const char* title){label(title,r.x+14,r.y+y,12,dim,1.3f);};
+    auto caption=[&](float y,const char* title){label(title,r.x+14,r.y+y,14,dim,.35f);};
     caption(64,"INK");
-    const char* guidance=hexDraft?"ENTER sets  /  ESC cancels":"Swatches  /  click hex to mix";
-    label(guidance,r.x+r.width-14-textWidth(guidance,12,0.2f),r.y+64,12,middle,0.2f);
+    const char* guidance=hexDraft?"Enter set / Esc cancel":"Click hex to mix";
+    label(guidance,r.x+r.width-14-textWidth(guidance,14,0.f),r.y+64,14,middle,0.f);
     const auto pointer=logical(GetMousePosition());
     for(int i=0;i<6;++i) {
         const auto cell=ui.swatch(i); const auto color=ink(i,palette);
@@ -456,7 +533,7 @@ void drawInspector(const Body& body,int selected,int count,int palette,std::opti
     else if(hexDraft) std::snprintf(text,sizeof text,"#RRGGBB");
     else std::snprintf(text,sizeof text,"#%02X%02X%02X",static_cast<unsigned>(current.r),
                        static_cast<unsigned>(current.g),static_cast<unsigned>(current.b));
-    label(text,input.x+9,input.y+5,15,hexDraft&&hexDraft->empty()?dim:paper,0.65f);
+    mediumLabel(text,input.x+(input.width-mediumWidth(text,16,0.f))*.5f,input.y+5,16,hexDraft&&hexDraft->empty()?dim:paper,0.f);
 
     caption(119,"STROKE");
     const auto sample=trailLight(current,body.style.brightness);
@@ -471,7 +548,7 @@ void drawInspector(const Body& body,int selected,int count,int palette,std::opti
         DrawCircleLines(static_cast<int>(key.x+12),static_cast<int>(key.y+12),4.f,visible?accent:dim);
         if(visible) DrawCircleV({key.x+12,key.y+12},2.1f,accent);
         const char* what=i==0?(visible?"Body: visible":"Body: hidden"):(visible?"Trail: visible":"Trail: hidden");
-        label(what,key.x+23,key.y+5,14,visible?paper:middle,0.25f);
+        label(what,key.x+23,key.y+5,16,visible?paper:middle,0.f);
     }
     caption(270,"MOTION");
     for(auto row:stepRows) {
@@ -486,7 +563,11 @@ void drawInspector(const Body& body,int selected,int count,int palette,std::opti
         }
         label(row.name,r.x+17,r.y+row.y+3,16,paper,0.3f);
         instrumentKey(ui.step(row.y,-1),"-",middle);
-        label(text,r.x+222-textWidth(text,15,0.25f)*.5f,r.y+row.y+4,15,middle,0.25f);
+        // Long scientific notation from an unusual imported velocity must
+        // never overlap the two step buttons.
+        if(mediumWidth(text,16,0.f)>70 && (row.control==InspectorControl::velocityX||row.control==InspectorControl::velocityY))
+            std::snprintf(text,sizeof text,"%.1g",row.control==InspectorControl::velocityX?body.velocity.x:body.velocity.y);
+        mediumLabel(text,r.x+222-mediumWidth(text,16,0.f)*.5f,r.y+row.y+4,16,paper,0.f);
         instrumentKey(ui.step(row.y,1),"+",middle);
     }
     EndMode2D();
@@ -546,24 +627,24 @@ void drawLayerPanel(std::span<const FrozenLayer> layers,bool canFreeze,int palet
     char text[64]{};
     BeginMode2D(Camera2D{{},{},0,uiScale()});
     DrawRectangleRec(r,panel);DrawRectangleLinesEx(r,1,rule);
-    label("ATELIER  /  LAYER STACK",r.x+14,r.y+9,12,middle,1.f);
-    DrawTextEx(folioFont,"Layers",{r.x+13,r.y+23},24,0.f,paper);
+    label("ATELIER  /  LAYER STACK",r.x+14,r.y+8,14,middle,.35f);
+    mediumLabel("Layers",r.x+13,r.y+26,20,paper,0.f);
     instrumentKey(ui.close(),"x",middle);
     line(r.x+14,r.y+53,r.x+r.width-14,rule);
 
     const auto active=ui.box(14,60,296,54);
     DrawRectangleRec(active,{23,36,41,255});
     DrawRectangleLinesEx(active,1,rule);
-    label("ACTIVE DRAWING",active.x+8,active.y+6,12,accent,0.8f);
-    label("Freeze visible ink",active.x+8,active.y+24,15,paper,0.1f);
+    label("ACTIVE DRAWING",active.x+8,active.y+6,14,accent,.35f);
+    label("Freeze visible ink",active.x+8,active.y+25,16,paper,0.f);
     const bool full=layers.size()>=maxFrozenLayers;
     instrumentKey(ui.freeze(),full?"Stack full":canFreeze?"Freeze + clear":"No visible ink",accent,
         canFreeze&&!full);
-    label("Starts a fresh recording, even hidden trails.",r.x+14,r.y+118,13,middle,0.2f);
+    label("Clears active ink, including hidden trails.",r.x+14,r.y+118,14,middle,0.f);
     std::snprintf(text,sizeof text,"FROZEN  /  %zu OF %zu",layers.size(),maxFrozenLayers);
-    label(text,r.x+14,r.y+135,12,dim,0.65f);
+    label(text,r.x+14,r.y+135,14,dim,0.f);
     constexpr const char* order="TOP TO BOTTOM";
-    label(order,r.x+r.width-14-textWidth(order,12,0.65f),r.y+135,12,dim,0.65f);
+    label(order,r.x+r.width-14-textWidth(order,14,0.f),r.y+135,14,dim,0.f);
     if(layers.empty()) {
         label("No layers yet.",r.x+20,r.y+165,17,paper,0.25f);
         label("Frozen paths keep their color and shape.",r.x+20,r.y+191,15,middle,0.1f);
@@ -574,7 +655,7 @@ void drawLayerPanel(std::span<const FrozenLayer> layers,bool canFreeze,int palet
         const auto& layer=layers[index];const auto row=ui.row(top);
         DrawRectangleLinesEx(row,1,rule);
         std::snprintf(text,sizeof text,"Layer %02zu / %s",index+1,referenceName(layer.reference));
-        label(text,row.x+6,row.y+3,15,layer.visible?paper:dim,0.35f);
+        label(text,row.x+6,row.y+3,16,layer.visible?paper:dim,0.f);
         const auto sampleCount=std::min<std::size_t>(6,layer.traces.size());
         for(std::size_t k=0;k<sampleCount;++k) {
             const auto c=rgbColor(layer.traces[k].rgb);
@@ -586,11 +667,11 @@ void drawLayerPanel(std::span<const FrozenLayer> layers,bool canFreeze,int palet
         instrumentKey(ui.key(top,2),"v",middle,index>0);
         instrumentKey(ui.key(top,3),"-",middle,layer.opacity>0);
         std::snprintf(text,sizeof text,"%.0f%%",layer.opacity*100);
-        label(text,row.x+195-textWidth(text,14,0.25f)*.5f,row.y+29,14,middle,0.25f);
+        mediumLabel(text,row.x+195-mediumWidth(text,16,0.f)*.5f,row.y+28,16,paper,0.f);
         instrumentKey(ui.key(top,4),"+",middle,layer.opacity<1);
         instrumentKey(ui.key(top,5),"Del",middle);
     }
-    label("U: undo last edit  /  C, R, N: active ink only",r.x+14,r.y+379,13,middle,0.1f);
+    label("U: undo edit  /  C, R, N: active ink",r.x+14,r.y+379,14,middle,0.f);
     EndMode2D();
 }
 FrameAction frameHit(Vector2 mouse) {
@@ -606,16 +687,16 @@ void drawFrameChoice(Reference from,Reference to,bool canFreeze,int palette) {
     BeginMode2D(Camera2D{{},{},0,uiScale()});
     DrawRectangleRec({0,0,logicalWidth(),logicalHeight()},{2,4,7,188});
     DrawRectangleRec(r,panel);DrawRectangleLinesEx(r,1,rule);
-    label("DRAWING REFERENCE",r.x+18,r.y+12,12,middle,1.3f);
-    DrawTextEx(folioFont,"Change drawing frame?",{r.x+17,r.y+28},32,0.f,paper);
+    label("DRAWING REFERENCE",r.x+18,r.y+12,14,middle,.35f);
+    mediumLabel("Change drawing frame?",r.x+17,r.y+32,26,paper,0.f);
     label(transition,r.x+19,r.y+70,17,accent,0.6f);
     line(r.x+18,r.y+97,r.x+r.width-18,rule);
     label("Switching clears the active recording, including hidden trails.",r.x+19,r.y+106,15,paper,0.05f);
     label(canFreeze?"Freeze the visible ink first, or discard the live paths.":
         "Cannot freeze: the layer stack is full or no visible ink remains.",r.x+19,r.y+126,15,middle,0.05f);
     label("Existing frozen layers stay in place.",r.x+19,r.y+146,15,middle,0.1f);
-    instrumentKey(ui.key(0),"Freeze & switch",accent,canFreeze);
-    instrumentKey(ui.key(1),"Switch / discard",paper);
+    instrumentKey(ui.key(0),"Freeze & switch [Enter]",accent,canFreeze);
+    instrumentKey(ui.key(1),"Switch / discard [D]",paper);
     instrumentKey(ui.key(2),"Cancel [Esc]",middle);
     EndMode2D();
 }
@@ -641,8 +722,8 @@ void drawChallengeHud(const ChallengeHud& s) {
     const auto failed=s.status==ChallengeStatus::failure;
     BeginMode2D(Camera2D{{},{},0,uiScale()});
     line(x,22,x+26,accent);line(x+31,22,x+73,rule);
-    DrawTextEx(folioFont,"Gravity Garden",{x,26},40,0.4f,paper);
-    label("CONSTELLATIONS",x+2,71,13,dim,2.0f);
+    drawType(Face::folio,"Gravity Garden",x,26,40,paper,.4f);
+    label("CONSTELLATIONS",x+2,70,14,dim,.7f);
     control(modeButton(true),"Collection [J]",accent);
     char info[112];
     std::snprintf(info,sizeof(info),"PLATE  %02zu / %02zu",s.index+1,challenges.size());
@@ -668,7 +749,7 @@ void drawChallengeHud(const ChallengeHud& s) {
     if(s.help) {
         const auto rect=guideRect();const float left=rect.x,top=rect.y;
         DrawRectangleRec(rect,panel);DrawRectangleLinesEx(rect,1,rule);
-        label("CONSTELLATION GUIDE",left+17,top+14,16,paper,2);
+        mediumLabel("CONSTELLATION GUIDE",left+17,top+14,17,paper,.5f);
         line(left+17,top+38,left+rect.width-17,rule);
         constexpr std::array<std::pair<const char*,const char*>,10> rows{{
             {"Before launch","Drag a marked body to set velocity"},
@@ -683,7 +764,7 @@ void drawChallengeHud(const ChallengeHud& s) {
             {"Tab / H","Hide UI / close this guide"}}};
         float y=top+51;
         for(auto [key,value]:rows) {
-            label(key,left+14,y,14,accent,0.3f);label(value,left+151,y,14,paper,0.3f);y+=22;
+            label(key,left+14,y,14,accent,0.f);label(value,left+166,y,14,paper,0.f);y+=22;
         }
         label("Only launch velocities are editable.",left+15,top+292,15,paper);
         label("Once launched, physics runs the plate.",left+15,top+318,15,middle);
@@ -709,7 +790,7 @@ void drawChallengeMarks(const World& world,const View& view,const Challenge& c,
         const auto& b=world.bodies()[body];const auto p=view.screen(world.relative(b.position));
         if(!onscreen(p,p))continue;
         DrawRing(p,10,11,0,360,48,alpha(col,150));
-        label("LAUNCH",p.x+14,p.y-9,13,alpha(col,214),1.2f);
+        label("LAUNCH",p.x+14,p.y-9,14,alpha(col,214),.35f);
         const auto v=b.velocity;
         if(std::hypot(v.x,v.y)>0.05) {
             const auto tip=view.screen(world.relative(b.position+v*(1/0.65)));
@@ -730,8 +811,8 @@ void drawCatalog(int focus,std::span<const bool> completed,bool inChallenge,int 
     BeginMode2D(Camera2D{{},{},0,uiScale()});
     DrawRectangleRec({0,0,logicalWidth(),logicalHeight()},{2,4,7,200});
     DrawRectangleRec(r,{12,18,23,255});DrawRectangleLinesEx(r,1,rule);
-    DrawTextEx(folioFont,"Constellations",{r.x+19,r.y+14},34,0.4f,paper);
-    label("SIX STUDIES  /  A COLLECTION OF ORBITAL PROBLEMS",r.x+21,r.y+52,13,dim,0.8f);
+    mediumLabel("Constellations",r.x+19,r.y+17,28,paper,0.f);
+    label("SIX STUDIES  /  A COLLECTION OF ORBITAL PROBLEMS",r.x+21,r.y+52,14,dim,.35f);
     for(std::size_t i=0;i<challenges.size();++i) {
         const auto b=catalogRow(static_cast<int>(i));const auto& c=challenges[i];
         const bool hot=CheckCollisionPointRec(logical(GetMousePosition()),b);
@@ -742,8 +823,8 @@ void drawCatalog(int focus,std::span<const bool> completed,bool inChallenge,int 
         char n[12];std::snprintf(n,sizeof(n),"%02zu",i+1);
         label(n,b.x+10,b.y+12,16,col,1);
         label(c.title,b.x+43,b.y+5,18,paper,0.25f);
-        label(c.goal,b.x+43,b.y+27,13,middle,0.15f);
-        if(completed[i])label("SOLVED",b.x+b.width-70,b.y+14,13,col,1.1f);
+        label(c.goal,b.x+43,b.y+27,14,middle,0.f);
+        if(completed[i])label("SOLVED",b.x+b.width-70,b.y+14,14,col,.35f);
     }
     control(catalogClose(false),"Close [Esc]");
     if(inChallenge)control(catalogClose(true),"Free garden");
@@ -769,8 +850,8 @@ void drawArchive(const ArchiveHud& s) {
     BeginMode2D(Camera2D{{},{},0,uiScale()});
     DrawRectangleRec({0,0,logicalWidth(),logicalHeight()},{2,4,7,200});
     DrawRectangleRec(r,{12,18,23,255});DrawRectangleLinesEx(r,1,rule);
-    DrawTextEx(folioFont,"Garden archive",{r.x+19,r.y+14},34,0.4f,paper);
-    label("NAMED PLATES  /  LOCAL DRAWINGS",r.x+21,r.y+52,13,dim,0.8f);
+    mediumLabel("Garden archive",r.x+19,r.y+17,28,paper,0.f);
+    label("NAMED PLATES  /  LOCAL DRAWINGS",r.x+21,r.y+52,14,dim,.35f);
     const Rectangle input{r.x+20,r.y+86,r.width-154,28};
     DrawRectangleRec(input,{20,32,38,255});DrawRectangleLinesEx(input,1,col);
     const std::string inputText=*s.name?s.name:"Type a name (A-Z, 0-9, space, _ or -)";
