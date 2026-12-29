@@ -19,6 +19,15 @@ struct Vec {
 };
 
 inline constexpr unsigned inkCount=6;
+inline constexpr unsigned paletteRgb(unsigned ink,int palette) {
+    constexpr std::array<std::array<unsigned,inkCount>,4> inks{{
+        {{0xffd89d,0xa1ecd4,0xb6b4fb,0xa0d0fa,0xf9adbb,0xedc89b}},
+        {{0xffdca3,0xe9ae78,0xf07470,0xba937f,0xf7bbaa,0xe9d3ac}},
+        {{0xcfeffa,0x81dcdf,0x96a3f8,0x81b9eb,0xa2e0b8,0xc5d3e1}},
+        {{0xfff9e6,0xd0e0d5,0xded4f4,0xb7d1e0,0xeccac7,0xe0d8b6}}
+    }};
+    return inks[static_cast<std::size_t>(std::clamp(palette,0,3))][ink%inkCount];
+}
 
 struct BodyStyle {
     static constexpr double minWidth=.5, maxWidth=3, minBrightness=.25, maxBrightness=2;
@@ -101,6 +110,28 @@ public:
     bool step();
     [[nodiscard]] double energy() const;
 };
+
+// A plate of ink in drawing coordinates; no body IDs or simulation state.
+// Samples preserve chronological order and include the final live endpoint.
+struct FrozenTrace {
+    std::vector<Vec> samples;
+    unsigned rgb{};
+    double width=1,brightness=1,opacity=1;
+    friend bool operator==(const FrozenTrace&,const FrozenTrace&)=default;
+};
+struct FrozenLayer {
+    std::vector<FrozenTrace> traces;
+    bool longExposure=false;
+    Reference reference=Reference::inertial;
+    bool visible=true;
+    double opacity=1;
+    friend bool operator==(const FrozenLayer&,const FrozenLayer&)=default;
+};
+using FrozenLayers=std::vector<FrozenLayer>;
+inline constexpr std::size_t maxFrozenLayers=4;
+[[nodiscard]] bool validLayer(const FrozenLayer& layer);
+[[nodiscard]] bool hasLayerInk(const World& world);
+[[nodiscard]] std::optional<FrozenLayer> captureLayer(const World& world,int palette);
 
 class Clock {
     double remainder_{};

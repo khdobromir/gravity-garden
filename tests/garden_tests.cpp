@@ -118,6 +118,79 @@ void exposure() {
     w.clearTraces(); require(w.trail(0).size()==1 && w.trail(0)[0]==w.bodies()[0].position,"clear drawing keeps body state");
     w.setExposure(false); require(!w.longExposure(),"return to fading mode");
 }
+void frozenLayers() {
+    static_assert(paletteRgb(0,0)==0xffd89d && paletteRgb(1,2)==0x81dcdf &&
+                  paletteRgb(5,3)==0xe0d8b6);
+    World stationary;
+    require(!captureLayer(stationary,0)&&!hasLayerInk(stationary),"empty world has no plate");
+    require(stationary.add({{}, {},1,0}),"stationary body");
+    for(int tick=0;tick<32;++tick) require(stationary.step(),"stationary body steps");
+    require(!captureLayer(stationary,0)&&!hasLayerInk(stationary),"constant trace is not a frozen stroke");
+    auto moving=binary();
+    require(!captureLayer(moving,0)&&!hasLayerInk(moving),"newly placed bodies have no line yet");
+    require(moving.step(),"advance before next sample");
+    auto shortPlate=captureLayer(moving,0);
+    require(shortPlate && shortPlate->traces.size()==2 && shortPlate->traces.front().samples.size()==2 &&
+        shortPlate->traces.front().samples.back()==moving.bodies().front().position,
+        "endpoint is preserved even before the next sampled point");
+    for(auto frame:{Reference::inertial,Reference::barycentric,Reference::following}) {
+        auto world=binary();require(world.add({{0,30},{3,0},.2,3}),"third body");
+        require(world.add({{20,13},{2,-5},.1,4}),"fourth body");
+        require(world.restyle(0,0,{0x90d6bb,2.25,1.5,.7,false,true}),"invisible body with visible custom trace");
+        require(world.restyle(1,2,{std::nullopt,1,1,1,true,true}),"palette trace");
+        require(world.restyle(2,3,{std::nullopt,1,1,1,true,false}),"hide trace");
+        require(world.restyle(3,4,{std::nullopt,1,1,0,true,true}),"zero opacity trace");
+        require(world.setReference(frame,2),"capture frame");
+        world.setExposure(true);
+        for(std::size_t tick=0;tick<(longTrailCapacity+15)*8+3;++tick)
+            require(world.step(),"wrap live histories before capture");
+        const auto before=world;
+        auto plate=captureLayer(world,1);
+        require(plate&&hasLayerInk(world)&&validLayer(*plate),"capture a valid plate");
+        require(plate->traces.size()==2 && plate->reference==frame && plate->longExposure &&
+            plate->visible && plate->opacity==1,"capture visible traces and original exposure/frame");
+        for(std::size_t i=0;i<plate->traces.size();++i) {
+            const auto& trace=plate->traces[i];const auto& live=world.trail(i);
+            require(trace.samples.size()==longTrailCapacity+1 && trace.samples.back()==world.relative(world.bodies()[i].position),
+                    "capture wrapped full history and live endpoint");
+            for(std::size_t j=0;j<live.size();++j)
+                require(trace.samples[j]==live[j],"exact chronological samples");
+        }
+        require(plate->traces[0].rgb==0x90d6bb && plate->traces[0].width==2.25 &&
+                plate->traces[0].brightness==1.5 && plate->traces[0].opacity==.7 &&
+                plate->traces[1].rgb==paletteRgb(2,1),"freeze resolved RGB and individual stroke properties");
+        require(std::ranges::equal(world.bodies(),before.bodies()) && world.phase()==before.phase(),
+                "capture leaves world untouched");
+        for(std::size_t n=0;n<world.bodies().size();++n) {
+            require(world.trail(n).size()==before.trail(n).size(),"capture preserves live trail sizes");
+            for(std::size_t j=0;j<world.trail(n).size();++j)
+                require(world.trail(n)[j]==before.trail(n)[j],"capture preserves live trail samples");
+        }
+        const auto preserved=*plate;
+        world.restyle(0,1,{});world.restyle(1,0,{});
+        world.remove(1);world.setReference(Reference::inertial);
+        world.setExposure(false); world.clearTraces();world.clear();
+        require(*plate==preserved,"captured geometry and color survive live edits, reindexing, frame switch, clearing");
+        auto invalid=*plate;
+        invalid.longExposure=false;
+        require(!validLayer(invalid),"fading layer sample cap enforced");
+        invalid=*plate;invalid.opacity=std::numeric_limits<double>::quiet_NaN();
+        require(!validLayer(invalid),"nonfinite layer opacity rejected");
+        invalid=*plate;invalid.reference=static_cast<Reference>(999);
+        require(!validLayer(invalid),"invalid frozen reference rejected");
+        invalid=*plate;invalid.traces[0].rgb=BodyStyle::maxRgb+1;
+        require(!validLayer(invalid),"invalid frozen RGB rejected");
+        invalid=*plate;invalid.traces[0].samples[0].x=std::numeric_limits<double>::infinity();
+        require(!validLayer(invalid),"nonfinite frozen sample rejected");
+        invalid=*plate;invalid.traces[0].samples.push_back({});
+        require(!validLayer(invalid),"long layer sample cap enforced");
+        invalid=*plate;invalid.traces[0].opacity=0;
+        require(!validLayer(invalid),"ineligible stroke rejected");
+    }
+    const BodyStyle invisible{.showTrail=false};
+    moving.restyle(0,0,invisible);moving.restyle(1,1,invisible);
+    require(!hasLayerInk(moving) && !captureLayer(moving,0),"all trails hidden has no plate");
+}
 void styling() {
     constexpr BodyStyle normal{};
     static_assert(!normal.customRgb && normal.width==1 && normal.brightness==1 && normal.opacity==1
@@ -196,7 +269,7 @@ void prediction() {
 
 }
 int main() {
-    orbit();symmetry();clocks();bounds();references();exposure();prediction();styling();
+    orbit();symmetry();clocks();bounds();references();exposure();prediction();styling();frozenLayers();
     for(std::size_t i=0;i<titles.size();++i){auto w=specimen(static_cast<int>(i));require(!w.bodies().empty() && std::isfinite(w.energy()),"valid curated study"); for(auto b:w.bodies()) require(std::hypot(b.position.x,b.position.y)<75,"curated study kept within canvas at launch");}
-    std::cout<<"passed: symmetry, fixed-step timing, close encounters, bounds, moving frames, exposure, prediction, presentation isolation and presets\n";
+    std::cout<<"passed: symmetry, fixed-step timing, close encounters, bounds, moving frames, exposure, prediction, presentation isolation, frozen layers and presets\n";
 }

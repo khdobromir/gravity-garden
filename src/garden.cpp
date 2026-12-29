@@ -185,6 +185,58 @@ double World::energy() const {
     }
     return e;
 }
+namespace {
+bool hasStroke(std::span<const Vec> points) {
+    return points.size()>1 && std::ranges::any_of(points,[p=points.front()](Vec q){return q!=p;});
+}
+bool capturableTrace(const Body& body,const Trail& trail,Vec endpoint) {
+    if(!body.style.showTrail || body.style.opacity==0 || !trail.size()) return false;
+    const auto start=trail[0];
+    if(start!=endpoint) return true;
+    for(std::size_t j=1;j<trail.size();++j) if(trail[j]!=start) return true;
+    return false;
+}
+}
+bool validLayer(const FrozenLayer& layer) {
+    if(layer.reference!=Reference::inertial && layer.reference!=Reference::barycentric
+       && layer.reference!=Reference::following) return false;
+    if(!(layer.opacity>=0 && layer.opacity<=1) || layer.traces.empty() || layer.traces.size()>maxBodies) return false;
+    const auto cap=layer.longExposure?longTrailCapacity:trailCapacity;
+    for(const auto& trace:layer.traces) {
+        const BodyStyle stroke{trace.rgb,trace.width,trace.brightness,trace.opacity};
+        if(!stroke.valid() || trace.opacity==0 || trace.samples.size()>cap+1 || !hasStroke(trace.samples)
+           || !std::ranges::all_of(trace.samples,finite)) return false;
+    }
+    return true;
+}
+bool hasLayerInk(const World& world) {
+    const auto origin=world.origin();
+    for(std::size_t i=0;i<world.bodies().size();++i) {
+        const auto& body=world.bodies()[i];
+        if(capturableTrace(body,world.trail(i),body.position-origin)) return true;
+    }
+    return false;
+}
+std::optional<FrozenLayer> captureLayer(const World& world,int palette) {
+    FrozenLayer layer;
+    layer.longExposure=world.longExposure(); layer.reference=world.reference();
+    const auto origin=world.origin();
+    layer.traces.reserve(world.bodies().size());
+    for(std::size_t i=0;i<world.bodies().size();++i) {
+        const auto& body=world.bodies()[i];
+        const auto& style=body.style;
+        const auto& trail=world.trail(i);
+        if(!capturableTrace(body,trail,body.position-origin)) continue;
+        FrozenTrace frozen{{},style.customRgb.value_or(paletteRgb(body.ink,palette)),
+                           style.width,style.brightness,style.opacity};
+        frozen.samples.reserve(trail.size()+1);
+        for(std::size_t j=0;j<trail.size();++j) frozen.samples.push_back(trail[j]);
+        frozen.samples.push_back(body.position-origin);
+        layer.traces.push_back(std::move(frozen));
+    }
+    if(!validLayer(layer)) return std::nullopt;
+    return layer;
+}
 int Clock::consume(double elapsed, double speed) {
     if (!std::isfinite(elapsed) || !std::isfinite(speed) || elapsed<=0 || speed<=0) return 0;
     remainder_+=std::min(elapsed,0.2)*std::min(speed,4.0);
