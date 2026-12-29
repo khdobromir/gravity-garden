@@ -118,6 +118,54 @@ void exposure() {
     w.clearTraces(); require(w.trail(0).size()==1 && w.trail(0)[0]==w.bodies()[0].position,"clear drawing keeps body state");
     w.setExposure(false); require(!w.longExposure(),"return to fading mode");
 }
+void styling() {
+    constexpr BodyStyle normal{};
+    static_assert(!normal.customRgb && normal.width==1 && normal.brightness==1 && normal.opacity==1
+                  && normal.showBody && normal.showTrail && normal.valid());
+    const BodyStyle hidden{0x90d6bb,2.25,1.5,.7,false,false};
+    // Equal initial states with different presentation must produce exactly
+    // equal trajectories, not merely nearby endpoints.
+    for(const auto frame:{Reference::inertial,Reference::barycentric,Reference::following}) {
+        auto control=binary();
+        require(control.setReference(frame,1),"set control frame");
+        for(int i=0;i<19;++i) require(control.step(),"start history before style edit");
+        World art=control;
+        require(art.restyle(1,4,hidden),"apply custom ink to second body");
+        require(art.bodies()[1].style==hidden && art.bodies()[1].ink==4
+                && art.bodies()[0]==control.bodies()[0],"style affects only the addressed body");
+        require(art.predict(art.bodies()[1],1)==control.predict(control.bodies()[1],1),
+                "style does not change predictions");
+        for(int i=0;i<960;++i) require(art.step()&&control.step(),"integrate styled/control worlds");
+        require(art.restyle(1,1,normal),"return to palette ink and show body/trail");
+        require(std::ranges::equal(art.bodies(),control.bodies()) && art.phase()==control.phase()
+                && art.energy()==control.energy(),"style never changes motion, time or energy");
+        for(std::size_t n=0;n<art.bodies().size();++n) {
+            require(art.trail(n).size()==control.trail(n).size(),"hidden trails still accumulate");
+            for(std::size_t j=0;j<art.trail(n).size();++j)
+                require(art.trail(n)[j]==control.trail(n)[j],"all past and hidden samples survive");
+        }
+    }
+
+    auto w=binary(); w.setReference(Reference::following,1);
+    require(w.restyle(1,5,hidden),"style followed body");
+    w.remove(0);
+    require(w.followed()==0 && w.bodies()[0].style==hidden && w.bodies()[0].ink==5,
+            "style stays with body after reindexing");
+    const auto old=w.bodies()[0];
+    require(!w.restyle(1,1,normal) && !w.restyle(0,inkCount,normal),"stale body and invalid palette slot rejected");
+    for(auto invalid:{BodyStyle{0x1000000},BodyStyle{.width=.49},BodyStyle{.width=3.1},
+            BodyStyle{.brightness=.24},BodyStyle{.brightness=2.1},
+            BodyStyle{.opacity=-.01},BodyStyle{.opacity=1.01},
+            BodyStyle{.opacity=std::numeric_limits<double>::quiet_NaN()}}) {
+        auto edited=old; edited.style=invalid;
+        require(!w.restyle(0,0,invalid) && !w.edit(0,edited) && !w.add(edited)
+                && w.bodies().size()==1 && w.bodies()[0]==old,"reject invalid styles without mutation");
+    }
+    auto moved=old; moved.velocity={3,-4}; moved.mass=17;
+    require(w.edit(0,moved) && w.bodies()[0].style==hidden,"editing dynamics preserves style");
+    w.clear();
+    require(w.add({{},{},1,2}) && w.bodies()[0].style==normal,"fresh body gets unmodified default appearance");
+}
 void prediction() {
     World w=binary(); w.setReference(Reference::following,0); w.setExposure(true);
     const auto old=w.bodies()[1]; auto changed=old; changed.velocity=changed.velocity+Vec{0.25,-0.4};
@@ -148,7 +196,7 @@ void prediction() {
 
 }
 int main() {
-    orbit();symmetry();clocks();bounds();references();exposure();prediction();
+    orbit();symmetry();clocks();bounds();references();exposure();prediction();styling();
     for(std::size_t i=0;i<titles.size();++i){auto w=specimen(static_cast<int>(i));require(!w.bodies().empty() && std::isfinite(w.energy()),"valid curated study"); for(auto b:w.bodies()) require(std::hypot(b.position.x,b.position.y)<75,"curated study kept within canvas at launch");}
-    std::cout<<"passed: symmetry, fixed-step timing, close encounters, bounds, moving frames, exposure, prediction and presets\n";
+    std::cout<<"passed: symmetry, fixed-step timing, close encounters, bounds, moving frames, exposure, prediction, presentation isolation and presets\n";
 }

@@ -18,10 +18,30 @@ struct Vec {
     friend constexpr bool operator==(Vec, Vec) = default;
 };
 
+inline constexpr unsigned inkCount=6;
+
+struct BodyStyle {
+    static constexpr double minWidth=.5, maxWidth=3, minBrightness=.25, maxBrightness=2;
+    static constexpr unsigned maxRgb=0xffffff;
+    // Without an override the body's ink follows the active palette.
+    std::optional<unsigned> customRgb{};
+    double width=1, brightness=1, opacity=1;
+    bool showBody=true, showTrail=true;
+
+    [[nodiscard]] constexpr bool valid() const {
+        return (!customRgb || *customRgb<=maxRgb)
+            && width>=minWidth && width<=maxWidth
+            && brightness>=minBrightness && brightness<=maxBrightness
+            && opacity>=0 && opacity<=1;
+    }
+    friend constexpr bool operator==(BodyStyle, BodyStyle) = default;
+};
+
 struct Body {
     Vec position, velocity;
     double mass;
     unsigned ink;
+    BodyStyle style{};
     friend constexpr bool operator==(Body, Body) = default;
 };
 
@@ -73,6 +93,8 @@ public:
     [[nodiscard]] std::vector<Vec> predict(Body b, std::optional<std::size_t> replace=std::nullopt) const;
     bool add(Body b);
     bool edit(std::size_t i, Body b);
+    // Presentation only; hidden trails continue to collect the same samples.
+    bool restyle(std::size_t i, unsigned ink, BodyStyle style);
     void remove(std::size_t i);
     void clear();
     // Atomic on failure. Softened point masses pass through; no merge or bounce.

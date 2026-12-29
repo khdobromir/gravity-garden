@@ -6,7 +6,7 @@ namespace {
 bool finite(Vec v) { return std::isfinite(v.x) && std::isfinite(v.y); }
 bool valid(Body b) {
     return finite(b.position) && finite(b.velocity) && std::isfinite(b.mass)
-        && b.mass>=minMass && b.mass<=maxMass;
+        && b.mass>=minMass && b.mass<=maxMass && b.ink<inkCount && b.style.valid();
 }
 using Array=std::array<Vec,maxBodies>;
 Array accelerations(std::span<const Body> bodies, const Array& positions) {
@@ -28,9 +28,9 @@ Vec referenceOrigin(std::span<const Body> bodies, Reference reference,
         return bodies[*followed].position;
     if(reference!=Reference::barycentric || bodies.empty()) return {};
     double total=0;
-    for(auto b:bodies) total+=b.mass;
+    for(const auto& b:bodies) total+=b.mass;
     Vec center{};
-    for(auto b:bodies) center=center+b.position*(b.mass/total);
+    for(const auto& b:bodies) center=center+b.position*(b.mass/total);
     return center;
 }
 // Integrate a bounded body span; validate all bodies before committing the step.
@@ -118,6 +118,12 @@ bool World::edit(std::size_t i, Body b) {
         trails_[i].clear();
         trails_[i].append(relative(b.position));
     }
+    return true;
+}
+bool World::restyle(std::size_t i, unsigned ink, BodyStyle style) {
+    if(i>=bodies_.size() || ink>=inkCount || !style.valid()) return false;
+    bodies_[i].ink=ink;
+    bodies_[i].style=style;
     return true;
 }
 void World::remove(std::size_t i) {
