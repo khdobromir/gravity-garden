@@ -69,12 +69,15 @@ if(GARDEN_NATIVE_TESTS)
   target_link_libraries(atelier_native_tests PRIVATE garden_core raylib)
   foreach(symbol glfwInit WindowShouldClose IsWindowFocused GetFrameTime IsKeyPressed
                  GetCharPressed GetMousePosition IsMouseButtonPressed DrawTextEx EndDrawing
-                 BeginMode2D EndMode2D DrawRectangleLinesEx)
+                 BeginMode2D EndMode2D DrawRectangleLinesEx
+                 _ZN2gg12drawScoreHudERKNS_8ScoreHudE _ZN2gg12drawPrintHudERKNS_8PrintHudE)
     target_link_options(atelier_native_tests PRIVATE "LINKER:--wrap=${symbol}")
   endforeach()
   add_test(NAME garden_atelier_native COMMAND atelier_native_tests)
   add_test(NAME garden_layers_native COMMAND atelier_native_tests)
   add_test(NAME garden_typography_native COMMAND atelier_native_tests)
+  add_test(NAME garden_score_native COMMAND atelier_native_tests)
+  set_tests_properties(garden_score_native PROPERTIES ENVIRONMENT "GARDEN_NATIVE_SCENARIO=score" TIMEOUT 90)
   set_tests_properties(garden_typography_native PROPERTIES ENVIRONMENT "GARDEN_NATIVE_SCENARIO=type" TIMEOUT 90)
   set_tests_properties(garden_layers_native PROPERTIES ENVIRONMENT "GARDEN_NATIVE_SCENARIO=layers" TIMEOUT 90)
   set_tests_properties(garden_atelier_native PROPERTIES ENVIRONMENT "GARDEN_NATIVE_SCENARIO=atelier" TIMEOUT 90)
