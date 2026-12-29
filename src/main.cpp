@@ -4,6 +4,7 @@
 #include "archive.hpp"
 #include "export.hpp"
 #include "sound.hpp"
+#include "studio.hpp"
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -85,6 +86,9 @@ class App {
     bool catalog=false;
     std::array<bool,challenges.size()> completed{};
     Soundscape sound;
+    std::optional<ScoreStudio> studio;
+    bool scoreOpen=false;
+    PrintOptions print;
     bool archiveOpen=false,exportPending=false;
     const std::filesystem::path archiveRoot=archiveDirectory();
     std::vector<std::string> archiveNames;
@@ -284,6 +288,12 @@ class App {
         auto loaded=loadGarden(archiveRoot,archiveNames[archiveSelected]);
         if(!loaded) {archiveMessage=loaded.error();std::fprintf(stderr,"Load failed: %s\n",archiveMessage.c_str());return;}
         const auto& r=*loaded;
+        if(r.score) {
+            ScoreStudio next(scene,camera,palette);
+            if(!next.load(r)){archiveMessage="Could not replay the saved score";return;}
+            studio.emplace(std::move(next));scoreOpen=true;archiveOpen=false;help=false;
+            cancelDrag();clock.reset();return;
+        }
         scene=std::move(loaded->world);baseline=std::move(loaded->baseline);
         layers=std::move(loaded->layers);pendingFrame.reset();
         camera={r.center,r.zoom};study=r.study;originalStudy=r.originalStudy;selected=r.selected;
@@ -314,6 +324,19 @@ class App {
             const int row=archiveRowHit(mouse);
             if(row>=0&&archiveFirst+row<static_cast<int>(archiveNames.size()))archiveSelected=archiveFirst+row;
         }
+    }
+    void openScore() {
+        if(inChallenge()){say("Return to the free garden to edit a score");return;}
+        if(!studio)studio.emplace(scene,camera,palette);
+        else studio->setSource(scene,camera,palette);
+        studio->resume();scoreOpen=true;help=false;cancelDrag();clock.reset();
+    }
+    void customPrint(PrintRequest request) {
+        if(archiveRoot.empty()){say("No print directory");return;}
+        auto result=exportPrint(archiveRoot/"exports",scene,layers,nullptr,true,camera,palette,request);
+        const auto message=result?"PNG saved: "+result->filename().string():result.error();
+        if(result)std::printf("Exported PNG: %s\n",pathText(*result).c_str());
+        if(archiveOpen)archiveMessage=message;else say(message.c_str());
     }
     void exportCanvas() {
         exportPending=false;
@@ -625,6 +648,10 @@ class App {
         }
         if(!IsWindowFocused() && drag!=Gesture::none) cancelDrag();
         button=hud?(inChallenge()?challengeHudHit(mouse):hudHit(mouse)):Action::none;
+        if(!archiveOpen&&!catalog&&!inChallenge()&&drag==Gesture::none&&
+            (IsKeyPressed(KEY_Y)||(click&&button==Action::score))) {
+            openScore();return button;
+        }
         const bool openedArchive=!archiveOpen&&!catalog&&(IsKeyPressed(KEY_O)||(click&&button==Action::archive));
         if(openedArchive)openArchive();
         const bool toggled=!archiveOpen&&!openedArchive&&(IsKeyPressed(KEY_J)||(click&&button==Action::catalog&&!catalog));
@@ -704,12 +731,25 @@ class App {
 public:
     bool frame() {
         const Vector2 mouse=GetMousePosition();
-        if(IsKeyPressed(KEY_Q)&&!archiveOpen&&!hexDraft) return false;
         if(IsKeyPressed(KEY_F11)) {cancelDrag();toggleFullscreen();}
         if(IsWindowResized()) cancelDrag();
+        bool leavingScore=false;
+        if(scoreOpen&&studio) {
+            if(IsKeyPressed(KEY_Q)&&!studio->textFocused())return false;
+            if(studio->frame(sound))return true;
+            scoreOpen=false;clock.reset();leavingScore=true;
+        }
+        if(IsKeyPressed(KEY_Q)&&!archiveOpen&&!hexDraft&&!print.open()) return false;
         const bool click=IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
         Action button=Action::none;
-        if(hexDraft) {
+        if(leavingScore) {
+            // Draw the restored garden this frame without replaying the Y key.
+        } else if(print.open()) {
+            if(auto request=print.input(mouse,click))customPrint(*request);
+        } else if(!archiveOpen&&!catalog&&!pendingFrame&&!hexDraft&&drag==Gesture::none&&
+                  IsKeyPressed(KEY_X)&&(IsKeyDown(KEY_LEFT_SHIFT)||IsKeyDown(KEY_RIGHT_SHIFT))) {
+            print.begin(!inkView);clock.reset();
+        } else if(hexDraft) {
             hexInput(mouse,click); // Typed letters cannot trigger garden shortcuts.
         } else if(pendingFrame) {
             frameChoiceInput(mouse,click);
@@ -739,7 +779,7 @@ public:
             }
             cancelDrag();
         }
-        if(!archiveOpen&&!catalog&&!pendingFrame&&!paused&&drag==Gesture::none&&(!inChallenge()||running())) {
+        if(!scoreOpen&&!leavingScore&&!print.open()&&!archiveOpen&&!catalog&&!pendingFrame&&!paused&&drag==Gesture::none&&(!inChallenge()||running())) {
             const int steps=clock.consume(GetFrameTime(),speeds[rate]);
             for(int i=0;i<steps;++i) {
                 if(!scene.step()) {
@@ -816,6 +856,7 @@ public:
             drawArchive({archiveNames,archiveSelected,archiveFirst,archiveName.c_str(),
                          location.c_str(),archiveMessage.c_str(),sound.enabled(),palette});
         }
+        if(print.open())print.draw(palette);
         EndDrawing();
         return true;
     }

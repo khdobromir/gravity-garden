@@ -453,7 +453,7 @@ void drawHud(const Hud& s) {
             {"Space  /  - +","Pause / time scale"},
             {"Delete  /  Esc","Remove / deselect or cancel"},
             {"Tab  /  H","Hide UI / guide"},
-            {"F11","Borderless window"},
+            {"F11","Toggle monitor fullscreen"},
             {"Q","Quit"}}};
         float y=top+44;
         for(auto [key,value]:rows) {
