@@ -6,15 +6,35 @@
 #include "sound.hpp"
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <optional>
 #include <string>
+#include <variant>
 
 namespace {
 using namespace gg;
 enum class Gesture { none, plant, velocity, move };
 using Snapshot=std::vector<Body>;
+// Undoing an ink change must not rewind the orbit, erase its trace, or leave
+// a moving reference frame. Only physical edits use the original body snapshot.
+struct InkUndo {
+    std::size_t body;
+    unsigned ink;
+    BodyStyle style;
+    std::optional<Snapshot> previousCheckpoint;
+    int previousStudy;
+};
+using Undo=std::variant<Snapshot,InkUndo>;
+
+std::optional<unsigned> parseHex(std::string_view text) {
+    if(text.starts_with('#'))text.remove_prefix(1);
+    if(text.size()!=6)return std::nullopt;
+    unsigned value{};
+    const auto [end,error]=std::from_chars(text.data(),text.data()+text.size(),value,16);
+    return error==std::errc{}&&end==text.data()+text.size()?std::optional{value}:std::nullopt;
+}
 
 class App {
     World scene=specimen(0);
@@ -28,7 +48,10 @@ class App {
     Gesture drag=Gesture::none;
     Vec start{};
     Vector2 startPx{};
-    std::optional<Snapshot> baseline, undo;
+    std::optional<Snapshot> baseline;
+    std::optional<Undo> undo;
+    bool inkView=false; // Transient presentation mode; never mutates the saved composition.
+    std::optional<std::string> hexDraft;
     std::string notice;
     double noticeUntil=0;
     struct FreeGarden {
@@ -38,7 +61,8 @@ class App {
         double plantMass;
         unsigned nextInk;
         bool paused;
-        std::optional<Snapshot> baseline, undo;
+        std::optional<Snapshot> baseline;
+        std::optional<Undo> undo;
     };
     std::optional<FreeGarden> freeGarden;
     std::optional<ChallengeTracker> challengeTracker;
@@ -175,8 +199,10 @@ class App {
             } else if(baseline) {restore(*baseline); fit(); paused=true;say("Back to last edit");}
             else if(study>=0) preset(study);
         }
-        if(IsKeyPressed(KEY_U)&&undo) {
-            restore(*undo); baseline=*undo; undo.reset(); fit(); say("Last edit undone");
+        if(IsKeyPressed(KEY_U)&&undo) undoLast();
+        if(IsKeyPressed(KEY_I)) {
+            if(scene.bodies().empty())say("Plant a body first");
+            else { selected=(selected+1)%static_cast<int>(scene.bodies().size());hud=true;help=false; }
         }
         if(IsKeyPressed(KEY_F)||(click&&button==Action::fit)) fit();
         if(IsKeyPressed(KEY_T)||(click&&button==Action::star)) {
@@ -325,11 +351,87 @@ class App {
     int hit(Vector2 mouse) const {
         int result=-1; float best=15*15;
         for(std::size_t i=0;i<scene.bodies().size();++i) {
+            if(!scene.bodies()[i].style.showBody)continue;
             const auto p=camera.screen(scene.relative(scene.bodies()[i].position));
             const float dx=p.x-mouse.x,dy=p.y-mouse.y,r2=dx*dx+dy*dy;
             if(r2<best) {best=r2;result=static_cast<int>(i);}
         }
         return result;
+    }
+    void undoLast() {
+        auto last=std::move(*undo); undo.reset();
+        if(auto* ink=std::get_if<InkUndo>(&last)) {
+            if(scene.restyle(ink->body,ink->ink,ink->style)) {
+                baseline=std::move(ink->previousCheckpoint);study=ink->previousStudy;
+                selected=static_cast<int>(ink->body);
+                say("Ink change undone . orbit kept");
+            }
+        } else {
+            auto& bodies=std::get<Snapshot>(last);
+            restore(bodies);baseline=std::move(bodies);fit();say("Last edit undone");
+        }
+    }
+    void restyle(unsigned ink,BodyStyle style) {
+        const auto i=static_cast<std::size_t>(selected);
+        const auto old=scene.bodies()[i];
+        if((old.ink==ink&&old.style==style)||!scene.restyle(i,ink,style))return;
+        undo=InkUndo{i,old.ink,old.style,baseline,study};
+        if(!baseline||baseline->size()!=scene.bodies().size())baseline=snapshot();
+        // Keep the checkpoint's original kinematics; only its ink changed.
+        (*baseline)[i].ink=ink;(*baseline)[i].style=style;study=-1;
+    }
+    void setPhysical(Body b) {
+        const auto i=static_cast<std::size_t>(selected);
+        if(scene.bodies()[i]==b)return;
+        auto before=snapshot();const auto origin=scene.origin();
+        if(scene.edit(i,b)) {
+            camera.center=camera.center+origin-scene.origin();
+            edited(std::move(before));
+        }
+    }
+    void inspectorInput(InspectorHit hit) {
+        using enum InspectorControl;
+        auto b=scene.bodies()[selected];auto& style=b.style;
+        const int n=static_cast<int>(scene.bodies().size()),d=hit.value;
+        switch(hit.control) {
+            case previous: selected=(selected+n-1)%n;return;
+            case next: selected=(selected+1)%n;return;
+            case close: selected=-1;return;
+            case mass: b.mass=std::clamp(b.mass*std::pow(1.5,d),minMass,maxMass);setPhysical(b);return;
+            case velocityX: b.velocity.x+=0.25*d;setPhysical(b);return;
+            case velocityY: b.velocity.y+=0.25*d;setPhysical(b);return;
+            case swatch: b.ink=static_cast<unsigned>(d);style.customRgb.reset();break;
+            case hex: hexDraft.emplace();return;
+            case width: style.width=std::clamp(style.width+0.25*d,BodyStyle::minWidth,BodyStyle::maxWidth);break;
+            case brightness: style.brightness=std::clamp(style.brightness+0.25*d,BodyStyle::minBrightness,BodyStyle::maxBrightness);break;
+            case opacity: style.opacity=std::clamp(std::round((style.opacity+0.1*d)*1000)/1000,0.,1.);break;
+            case showBody: style.showBody=!style.showBody;break;
+            case showTrail: style.showTrail=!style.showTrail;break;
+            case none: return;
+        }
+        restyle(b.ink,style);
+    }
+    void hexInput(Vector2 mouse,bool click) {
+        if(IsKeyPressed(KEY_ESCAPE)||IsKeyPressed(KEY_TAB)||
+           (click&&inspectorHit(mouse).control!=InspectorControl::hex)) { hexDraft.reset();return; }
+        const bool ctrl=IsKeyDown(KEY_LEFT_CONTROL)||IsKeyDown(KEY_RIGHT_CONTROL)||
+                        IsKeyDown(KEY_LEFT_SUPER)||IsKeyDown(KEY_RIGHT_SUPER);
+        if(ctrl&&IsKeyPressed(KEY_V)) {
+            if(const auto* raw=GetClipboardText()) {
+                std::string_view rgb{raw};
+                if(parseHex(rgb)) { if(rgb.starts_with('#'))rgb.remove_prefix(1);hexDraft=std::string(rgb); }
+            }
+        } else while(int code=GetCharPressed()) {
+            if(hexDraft->size()<6&&((code>='0'&&code<='9')||(code>='A'&&code<='F')||(code>='a'&&code<='f')))
+                hexDraft->push_back(static_cast<char>(code));
+        }
+        if(IsKeyPressed(KEY_BACKSPACE)&&!hexDraft->empty())hexDraft->pop_back();
+        if(IsKeyPressed(KEY_ENTER)||IsKeyPressed(KEY_KP_ENTER)) {
+            if(const auto color=parseHex(*hexDraft)) {
+                auto b=scene.bodies()[selected];b.style.customRgb=*color;
+                restyle(b.ink,b.style);hexDraft.reset();
+            } else say("Enter six hex digits, e.g. A9CFF2");
+        }
     }
     void changeMass() {
         int direction=static_cast<int>(IsKeyPressed(KEY_RIGHT_BRACKET))-static_cast<int>(IsKeyPressed(KEY_LEFT_BRACKET));
@@ -343,12 +445,7 @@ class App {
         } else m=std::clamp(m*std::pow(1.5,direction),minMass,maxMass);
         if(selected<0) plantMass=m;
         else {
-            auto before=snapshot(); auto b=scene.bodies()[selected]; b.mass=m;
-            const auto origin=scene.origin();
-            if(scene.edit(selected,b)) {
-                camera.center=camera.center+origin-scene.origin();
-                edited(std::move(before));
-            }
+            auto b=scene.bodies()[selected];b.mass=m;setPhysical(b);
         }
     }
     static Vec launchVelocity(Vec d) {
@@ -356,7 +453,8 @@ class App {
         return d*(magnitude>0?std::min(0.65,60.0/magnitude):0);
     }
     bool overOverlay(Vector2 mouse) const {
-        return hud && (inChallenge()?challengeHudOccludes(mouse,help):hudOccludes(mouse,help));
+        return hud && (inChallenge()?challengeHudOccludes(mouse,help):
+            hudOccludes(mouse,help)||(!help&&selected>=0&&inspectorOccludes(mouse)));
     }
     void chooseReference(Reference r) {
         const auto old=scene.origin();
@@ -401,22 +499,8 @@ class App {
         }
         return false;
     }
-public:
-    bool frame() {
-        const Vector2 mouse=GetMousePosition();
-        if(IsKeyPressed(KEY_Q)&&!archiveOpen) return false;
-        if(IsKeyPressed(KEY_F11)) {
-            cancelDrag();
-            if(IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE)) {
-                ToggleBorderlessWindowed();
-                if(remaximize) MaximizeWindow();
-            } else {
-                remaximize=IsWindowMaximized();
-                if(remaximize) RestoreWindow();
-                ToggleBorderlessWindowed();
-            }
-        }
-        if(IsWindowResized()) cancelDrag();
+    Action gardenInput(Vector2 mouse,bool click) {
+        Action button=Action::none;
         if(IsKeyPressed(KEY_TAB)&&!catalog&&!archiveOpen) {hud=!hud; help=false;}
         if(IsKeyPressed(KEY_H)&&!catalog&&!archiveOpen) {hud=true; help=!help;}
         if(IsKeyPressed(KEY_ESCAPE)) {
@@ -427,8 +511,7 @@ public:
             else selected=-1;
         }
         if(!IsWindowFocused() && drag!=Gesture::none) cancelDrag();
-        auto button=hud?(inChallenge()?challengeHudHit(mouse):hudHit(mouse)):Action::none;
-        const bool click=IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
+        button=hud?(inChallenge()?challengeHudHit(mouse):hudHit(mouse)):Action::none;
         const bool openedArchive=!archiveOpen&&!catalog&&(IsKeyPressed(KEY_O)||(click&&button==Action::archive));
         if(openedArchive)openArchive();
         const bool toggled=!archiveOpen&&!openedArchive&&(IsKeyPressed(KEY_J)||(click&&button==Action::catalog&&!catalog));
@@ -442,15 +525,12 @@ public:
         } else if(catalog) {
             if(!toggled)catalogInput(mouse,click);
         } else if(!openedArchive&&!toggled&&drag==Gesture::none) {
-            if(inChallenge())challengeInput(button,click);
+            const bool panelClick=click&&!inChallenge()&&hud&&!help&&selected>=0&&inspectorOccludes(mouse);
+            if(panelClick)inspectorInput(inspectorHit(mouse));
+            else if(inChallenge())challengeInput(button,click);
             else freeInput(button,click);
-            if(!catalog&&!overOverlay(mouse)) {
-                if(auto wheel=GetMouseWheelMove(); wheel!=0) camera.zoomAt(mouse,wheel);
-                if(IsMouseButtonDown(MOUSE_BUTTON_RIGHT)) {
-                    const auto d=GetMouseDelta();camera.center=camera.center+Vec{-d.x,d.y}*(1/camera.scale());
-                }
-            }
-            if(!catalog&&click && button==Action::none && !overOverlay(mouse)) {
+            if(!panelClick&&!catalog&&!overOverlay(mouse))navigateCamera(mouse);
+            if(!panelClick&&!catalog&&click && button==Action::none && !overOverlay(mouse)) {
                 selected=hit(mouse); start=world(mouse);startPx=mouse;previewVelocity.reset();
                 if(inChallenge()) {
                     if(editable(selected))drag=Gesture::velocity;
@@ -458,12 +538,50 @@ public:
                 } else if(selected>=0) {
                     if(IsKeyDown(KEY_LEFT_SHIFT)||IsKeyDown(KEY_RIGHT_SHIFT)) drag=Gesture::move;
                     else if(IsKeyDown(KEY_V)||IsKeyDown(KEY_LEFT_ALT)||IsKeyDown(KEY_RIGHT_ALT)) drag=Gesture::velocity;
-                    else say("Selected . V-drag to launch");
+                    else say("Body selected . edit its ink in the inspector");
                 } else if(scene.bodies().size()<maxBodies) drag=Gesture::plant;
                 else say("Plate full . remove a body");
                 clock.reset();
             }
         }
+        return button;
+    }
+    void navigateCamera(Vector2 mouse) {
+        if(auto wheel=GetMouseWheelMove(); wheel!=0)camera.zoomAt(mouse,wheel);
+        if(IsMouseButtonDown(MOUSE_BUTTON_RIGHT)) {
+            const auto d=GetMouseDelta();camera.center=camera.center+Vec{-d.x,d.y}*(1/camera.scale());
+        }
+    }
+public:
+    bool frame() {
+        const Vector2 mouse=GetMousePosition();
+        if(IsKeyPressed(KEY_Q)&&!archiveOpen&&!hexDraft) return false;
+        if(IsKeyPressed(KEY_F11)) {
+            cancelDrag();
+            if(IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE)) {
+                ToggleBorderlessWindowed();
+                if(remaximize) MaximizeWindow();
+            } else {
+                remaximize=IsWindowMaximized();
+                if(remaximize) RestoreWindow();
+                ToggleBorderlessWindowed();
+            }
+        }
+        if(IsWindowResized()) cancelDrag();
+        const bool click=IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
+        Action button=Action::none;
+        if(hexDraft) {
+            hexInput(mouse,click); // Typed letters cannot trigger garden shortcuts.
+        } else if(inkView) {
+            if(IsKeyPressed(KEY_A)||IsKeyPressed(KEY_ESCAPE))inkView=false;
+            else {
+                if(IsKeyPressed(KEY_SPACE))paused=!paused;
+                if(IsKeyPressed(KEY_X))exportPending=true;
+                navigateCamera(mouse);
+            }
+        } else if(!archiveOpen&&!catalog&&!inChallenge()&&drag==Gesture::none&&IsKeyPressed(KEY_A)) {
+            inkView=true;
+        } else button=gardenInput(mouse,click);
         if(IsMouseButtonReleased(MOUSE_BUTTON_LEFT) && drag!=Gesture::none) {
             const auto end=world(mouse); auto before=snapshot();
             if(drag==Gesture::plant) {
@@ -499,15 +617,18 @@ public:
                 }
             }
         }
-        SetMouseCursor(button!=Action::none?MOUSE_CURSOR_POINTING_HAND:MOUSE_CURSOR_DEFAULT);
+        const bool panelControl=hud&&!inkView&&!archiveOpen&&!catalog&&!inChallenge()&&!help&&selected>=0&&
+                                inspectorHit(mouse).control!=InspectorControl::none;
+        SetMouseCursor(hexDraft?MOUSE_CURSOR_IBEAM:button!=Action::none||panelControl?MOUSE_CURSOR_POINTING_HAND:MOUSE_CURSOR_DEFAULT);
         BeginDrawing();
         ClearBackground(field(palette));
-        drawGarden(scene,camera,hud&&!exportPending?selected:-1,palette);
+        if(inkView)drawTrailsOnly(scene,camera,palette);
+        else drawGarden(scene,camera,hud&&!exportPending?selected:-1,palette);
         if(exportPending)exportCanvas(); // Before every marker, selection, arrow, HUD or modal.
-        if(hud&&inChallenge())drawChallengeMarks(scene,camera,challenges[challengeIndex],
+        if(!inkView&&hud&&inChallenge())drawChallengeMarks(scene,camera,challenges[challengeIndex],
             challengeTracker->gateIndex(),ready()&&drag==Gesture::none,palette);
         if(drag!=Gesture::none) {
-            auto color=ink(selected<0?plantingInk():scene.bodies()[selected].ink,palette);
+            const auto color=selected<0?ink(plantingInk(),palette):bodyInk(scene.bodies()[selected],palette);
             refreshPreview(mouse);
             drawPreview(preview,camera,color);
             DrawRing(startPx,4,5,0,360,32,color);
@@ -521,7 +642,7 @@ public:
                 label(cue,cx,cy,14,color);
             }
         }
-        if(hud) {
+        if(!inkView&&hud) {
             if(!help&&drag==Gesture::none&&!scene.bodies().empty()&&!hasVisibleBody()) {
                 constexpr const char* text="Outside the plate . F to fit and pause";
                 label(text,(GetScreenWidth()-textWidth(text,17))/2.f,GetScreenHeight()/2.f,17,ink(1,palette));
@@ -534,7 +655,12 @@ public:
             } else drawHud({study>=0?titles[study]:"Custom",study,selected,static_cast<int>(scene.bodies().size()),
                 selected<0?plantingInk():scene.bodies()[selected].ink,
                 selected<0?plantMass:scene.bodies()[selected].mass,speeds[rate],paused,help,palette,scene.reference(),scene.longExposure(),
-                GetTime()<noticeUntil?notice.c_str():""});
+                GetTime()<noticeUntil?notice.c_str():"",
+                selected<0?std::nullopt:std::optional{bodyInk(scene.bodies()[selected],palette)}});
+            if(!inChallenge()&&!catalog&&!archiveOpen&&!help&&selected>=0&&drag==Gesture::none) {
+                drawInspector(scene.bodies()[selected],selected,static_cast<int>(scene.bodies().size()),palette,
+                              hexDraft?std::optional<std::string_view>{*hexDraft}:std::nullopt);
+            }
         }
         if(catalog)drawCatalog(catalogFocus,completed,inChallenge(),palette);
         if(archiveOpen) {
