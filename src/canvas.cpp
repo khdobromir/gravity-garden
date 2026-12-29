@@ -46,6 +46,32 @@ void badge(int i,const char* text,Color accent=middle,bool active=false) {
     DrawRectangleLinesEx(r,1,active?accent:hot?middle:rule);
     label(text,r.x+(r.width-textWidth(text,16,0.35f))/2,r.y+5,16,hot?paper:accent,0.35f);
 }
+Rectangle modeButton() {return {logicalWidth()*0.5f-77,43,154,29};}
+Rectangle challengeButton(int i) {
+    constexpr std::array<float,7> widths{120,84,66,100,95,89,113};
+    float x=margin;
+    for(int k=0;k<i;++k)x+=widths[k]+6;
+    return {x,94,widths[i],28};
+}
+void control(Rectangle r,const char* text,Color accent=middle,bool active=false) {
+    const bool hot=CheckCollisionPointRec(logical(GetMousePosition()),r);
+    if(hot||active) DrawRectangleRec(r,{27,39,45,245});
+    DrawRectangleLinesEx(r,1,active?accent:hot?middle:rule);
+    label(text,r.x+(r.width-textWidth(text,16,0.35f))/2,r.y+5,16,hot?paper:accent,0.35f);
+}
+Rectangle catalogPanel() {
+    const float w=std::min(730.f,logicalWidth()-48),h=446.f;
+    return {(logicalWidth()-w)/2,(logicalHeight()-h)/2,w,h};
+}
+Rectangle catalogRow(int i) {
+    const auto r=catalogPanel();
+    return {r.x+18,r.y+75+i*52,r.width-36,48};
+}
+Rectangle catalogClose(bool leave) {
+    const auto r=catalogPanel();
+    return {r.x+r.width-(leave?268.f:126.f),r.y+r.height-43,leave?136.f:108.f,27};
+}
+
 }
 double View::scale() const {
     return std::max(1.0,std::min(GetScreenWidth()/112.0,(GetScreenHeight()-190*uiScale())/78.0))*zoom;
@@ -172,6 +198,7 @@ void arrow(Vector2 a,Vector2 b,Color c) {
     DrawLineEx(b,{b.x-8*ux-4*uy,b.y-8*uy+4*ux},1.3f,c);
 }
 Action hudHit(Vector2 p) {
+    if(CheckCollisionPointRec(logical(p),modeButton())) return Action::catalog;
     constexpr std::array actions{Action::pause,Action::speed,Action::help,Action::star,Action::planet,
         Action::fit,Action::restore,Action::palette,Action::frame,Action::exposure,Action::next,Action::erase};
     for(std::size_t i=0;i<actions.size();++i)
@@ -193,6 +220,7 @@ void drawHud(const Hud& s) {
     line(x,22,x+26,accent); line(x+31,22,x+73,rule);
     DrawTextEx(folioFont,"Gravity Garden",{static_cast<float>(x),26},40,0.4f,paper);
     label("AN ATLAS OF ORBITS",x+2,71,13,dim,2.0f);
+    control(modeButton(),"Constellations [J]",accent);
     char info[112];
     if(s.study>=0) std::snprintf(info,sizeof(info),"PLATE  %02d   /   %s",s.study+1,s.title);
     else std::snprintf(info,sizeof(info),"OPEN PLATE   /   %s",s.title);
@@ -222,7 +250,7 @@ void drawHud(const Hud& s) {
         DrawRectangleLinesEx(rect,1,rule);
         label("FIELD GUIDE",left+17,top+14,16,paper,2);
         line(left+17,top+38,right-17,rule);
-        constexpr std::array<std::pair<const char*,const char*>,17> rows{{
+        constexpr std::array<std::pair<const char*,const char*>,18> rows{{
             {"Left drag empty","Plant + set launch velocity"},
             {"Click body","Select without changing velocity"},
             {"V / Alt + drag","Set selected body's velocity"},
@@ -232,6 +260,7 @@ void drawHud(const Hud& s) {
             {"F  /  R","Fit + pause / last edit checkpoint"},
             {"Shift + R / U","Original study / undo edit"},
             {"1 - 5  /  N","Load a study / blank canvas"},
+            {"J","Open Constellations collection"},
             {"B  /  G","Cycle frame / follow selection"},
             {"K  /  L","Palette / exposure length"},
             {"C","Clear ink (keep bodies)"},
@@ -242,9 +271,140 @@ void drawHud(const Hud& s) {
             {"Q","Quit"}}};
         float y=top+47;
         for(auto [key,value]:rows) {
-            label(key,left+17,y,14,accent,0.3f); label(value,left+158,y,14,paper,0.3f); y+=20;
+            label(key,left+17,y,14,accent,0.3f); label(value,left+158,y,14,paper,0.3f); y+=19;
         }
     }
+    EndMode2D();
+}
+
+Action challengeHudHit(Vector2 p) {
+    const auto q=logical(p);
+    if(CheckCollisionPointRec(q,modeButton())) return Action::catalog;
+    constexpr std::array actions{Action::pause,Action::retry,Action::fit,Action::palette,
+        Action::exposure,Action::speed,Action::advance};
+    for(std::size_t i=0;i<actions.size();++i)
+        if(CheckCollisionPointRec(q,challengeButton(static_cast<int>(i)))) return actions[i];
+    if(CheckCollisionPointRec(q,{logicalWidth()-margin-96,logicalHeight()-43,96,26})) return Action::help;
+    return Action::none;
+}
+bool challengeHudOccludes(Vector2 p,bool help) {
+    p=logical(p);
+    return p.y<126||p.y>logicalHeight()-94||(help&&CheckCollisionPointRec(p,guideRect()));
+}
+void drawChallengeHud(const ChallengeHud& s) {
+    const float w=logicalWidth(),h=logicalHeight(),x=margin;
+    const auto& c=challenges[s.index];const auto accent=ink(1,s.palette);
+    const auto ready=s.status==ChallengeStatus::ready;
+    const auto done=s.status==ChallengeStatus::success;
+    const auto failed=s.status==ChallengeStatus::failure;
+    BeginMode2D(Camera2D{{},{},0,uiScale()});
+    line(x,22,x+26,accent);line(x+31,22,x+73,rule);
+    DrawTextEx(folioFont,"Gravity Garden",{x,26},40,0.4f,paper);
+    label("CONSTELLATIONS",x+2,71,13,dim,2.0f);
+    control(modeButton(),"Collection [J]",accent);
+    char info[112];
+    std::snprintf(info,sizeof(info),"PLATE  %02zu / %02zu",s.index+1,challenges.size());
+    label(info,w-x-textWidth(info,14),28,14,middle);
+    label(c.title,w-x-textWidth(c.title,22),49,22,paper);
+    control(challengeButton(0),ready?"Launch [Space]":done?"Completed":failed?"Try again":s.paused?"Resume":"Pause",accent,ready);
+    control(challengeButton(1),"Retry [R]");
+    control(challengeButton(2),"Fit [F]");
+    control(challengeButton(3),paletteNames[s.palette],accent);
+    control(challengeButton(4),s.longer?"Long [L]":"Fade [L]",accent,s.longer);
+    std::snprintf(info,sizeof(info),"%g x",s.speed);
+    control(challengeButton(5),info);
+    control(challengeButton(6),done?"Next [Enter]":"Help [H]",done?accent:middle,done);
+    line(x,h-94,w-x,rule);
+    label(c.goal,x,h-84,16,paper,0.4f);
+    label(*s.message?s.message:c.hint,x,h-61,15,middle,0.3f);
+    const auto statusColor=failed?ink(4,s.palette):accent;
+    label(s.progressText,x,h-32,15,statusColor,0.4f);
+    const float barWidth=124,barX=w-x-110-barWidth;
+    DrawRectangleRec({barX,h-27,barWidth,3},rule);
+    DrawRectangleRec({barX,h-27,barWidth*static_cast<float>(std::clamp(s.progress,0.,1.)),3},statusColor);
+    control({w-x-96,h-43,96,26},s.help?"Close [H]":"Guide [H]");
+    if(s.help) {
+        const auto rect=guideRect();const float left=rect.x,top=rect.y;
+        DrawRectangleRec(rect,panel);DrawRectangleLinesEx(rect,1,rule);
+        label("CONSTELLATION GUIDE",left+17,top+14,16,paper,2);
+        line(left+17,top+38,left+rect.width-17,rule);
+        constexpr std::array<std::pair<const char*,const char*>,9> rows{{
+            {"Before launch","Drag a marked body to set velocity"},
+            {"Dotted line","Four seconds of predicted motion"},
+            {"Space","Launch / pause / resume"},
+            {"R","Retry from the authored start"},
+            {"F / wheel / right drag","Fit and pause / zoom / pan"},
+            {"- +","Playback speed only"},
+            {"K / L","Palette / exposure"},
+            {"J","Collection / return to free garden"},
+            {"Tab / H","Hide UI / close this guide"}}};
+        float y=top+51;
+        for(auto [key,value]:rows) {
+            label(key,left+14,y,14,accent,0.3f);label(value,left+151,y,14,paper,0.3f);y+=25;
+        }
+        label("Only launch velocities are editable.",left+15,top+292,15,paper);
+        label("Once launched, physics runs the plate.",left+15,top+318,15,middle);
+        label("No score. Retry or leave at any time.",left+15,top+343,15,middle);
+    }
+    EndMode2D();
+}
+void drawChallengeMarks(const World& world,const View& view,const Challenge& c,
+                        std::size_t collected,bool ready,int palette) {
+    const auto col=ink(1,palette);
+    const double scale=view.scale();
+    for(std::size_t i=0;i<c.gates.size();++i) {
+        const auto& gate=c.gates[i];const auto p=view.screen(gate.center);
+        if(!onscreen(p,p)) continue;
+        const float r=static_cast<float>(std::clamp(gate.radius*scale,3.,500.));
+        const auto a=i<collected?70:i==collected?180:100;
+        DrawRing(p,std::max(0.f,r-0.8f),r,0,360,48,alpha(col,a));
+        char number[16];std::snprintf(number,sizeof(number),"%02zu",i+1);
+        label(number,p.x+r+4,p.y-8,14,alpha(col,a));
+    }
+    if(!ready)return;
+    for(int body:c.editable)if(body>=0&&static_cast<std::size_t>(body)<world.bodies().size()) {
+        const auto& b=world.bodies()[body];const auto p=view.screen(world.relative(b.position));
+        if(!onscreen(p,p))continue;
+        DrawRing(p,10,11,0,360,48,alpha(col,150));
+        label("LAUNCH",p.x+14,p.y-9,13,alpha(col,214),1.2f);
+        const auto v=b.velocity;
+        if(std::hypot(v.x,v.y)>0.05) {
+            const auto tip=view.screen(world.relative(b.position+v*(1/0.65)));
+            arrow(p,tip,alpha(ink(b.ink,palette),150));
+        }
+    }
+}
+int catalogHit(Vector2 mouse,bool inChallenge) {
+    const auto p=logical(mouse);
+    for(std::size_t i=0;i<challenges.size();++i)
+        if(CheckCollisionPointRec(p,catalogRow(static_cast<int>(i))))return static_cast<int>(i);
+    if(CheckCollisionPointRec(p,catalogClose(false)))return -2;
+    if(inChallenge&&CheckCollisionPointRec(p,catalogClose(true)))return -3;
+    return -1;
+}
+void drawCatalog(int focus,std::span<const bool> completed,bool inChallenge,int palette) {
+    const auto col=ink(1,palette);const auto r=catalogPanel();
+    BeginMode2D(Camera2D{{},{},0,uiScale()});
+    DrawRectangleRec({0,0,logicalWidth(),logicalHeight()},{2,4,7,200});
+    DrawRectangleRec(r,{12,18,23,255});DrawRectangleLinesEx(r,1,rule);
+    DrawTextEx(folioFont,"Constellations",{r.x+19,r.y+14},34,0.4f,paper);
+    label("SIX STUDIES  /  A COLLECTION OF ORBITAL PROBLEMS",r.x+21,r.y+52,13,dim,0.8f);
+    for(std::size_t i=0;i<challenges.size();++i) {
+        const auto b=catalogRow(static_cast<int>(i));const auto& c=challenges[i];
+        const bool hot=CheckCollisionPointRec(logical(GetMousePosition()),b);
+        const bool active=static_cast<int>(i)==focus;
+        if(active)DrawRectangleRec(b,{24,38,44,255});
+        else if(hot)DrawRectangleRec(b,{19,27,34,255});
+        DrawRectangleLinesEx(b,1,active?col:hot?middle:rule);
+        char n[12];std::snprintf(n,sizeof(n),"%02zu",i+1);
+        label(n,b.x+10,b.y+12,16,col,1);
+        label(c.title,b.x+43,b.y+5,18,paper,0.25f);
+        label(c.goal,b.x+43,b.y+27,13,middle,0.15f);
+        if(completed[i])label("SOLVED",b.x+b.width-70,b.y+14,13,col,1.1f);
+    }
+    control(catalogClose(false),"Close [Esc]");
+    if(inChallenge)control(catalogClose(true),"Free garden");
+    label("Choose any plate  /  Enter to begin",r.x+20,r.y+r.height-37,14,middle,0.2f);
     EndMode2D();
 }
 } // namespace gg

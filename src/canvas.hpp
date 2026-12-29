@@ -1,5 +1,6 @@
 #pragma once
 #include "garden.hpp"
+#include "challenges.hpp"
 #include <raylib.h>
 #include <string_view>
 
@@ -34,9 +35,26 @@ struct Hud {
     const char* message;
 };
 enum class Action { none, pause, speed, help, star, planet, fit, restore,
-                    palette, frame, exposure, next, erase };
+                    palette, frame, exposure, next, erase, catalog, retry, advance };
 Action hudHit(Vector2 p);
 Rectangle guideRect();
 bool hudOccludes(Vector2 p, bool help);
 void drawHud(const Hud& hud);
+struct ChallengeHud {
+    std::size_t index;
+    ChallengeStatus status;
+    double progress, speed;
+    bool paused, help, longer;
+    int palette;
+    const char* progressText;
+    const char* message;
+};
+Action challengeHudHit(Vector2 p);
+bool challengeHudOccludes(Vector2 p,bool help);
+void drawChallengeHud(const ChallengeHud& hud);
+void drawChallengeMarks(const World& world,const View& view,const Challenge& challenge,
+                        std::size_t collected,bool ready,int palette);
+int catalogHit(Vector2 p,bool inChallenge); // -1 outside, -2 close, -3 leave
+void drawCatalog(int focus,std::span<const bool> completed,bool inChallenge,int palette);
+
 } // namespace gg
