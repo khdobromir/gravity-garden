@@ -14,7 +14,8 @@ The satisfying loop is: pause, plant a body, drag an initial velocity vector, re
 2. **Garden:** improved lightweight UI, palettes, presets, alternate reference frames and predictive orbit preview; measured bounded trace retention and deliberate long-exposure behavior.
 3. **Constellations:** a handful of authored puzzles (sustained orbits, period ratios, comet waypoints, periodic occlusions, geometric patterns). Check reproducible physical outcomes rather than subjective beauty.
 4. **Finishing:** saved gardens, picture export, optional unobtrusive sound, documented Linux/Windows builds.
-5. **Atelier, first tools (5.1):** each body can be both a gravity source and an independent drawing instrument. Its pigment, line weight, light, opacity and visibility change the picture, not the simulation. The same compact inspector pairs these choices with mass and velocity. One key leaves only the engraved trajectories. Frozen layers and timeline editing are outside this stage.
+5. **Atelier, first tools (5.1):** each body can be both a gravity source and an independent drawing instrument. Its pigment, line weight, light, opacity and visibility change the picture, not the simulation. The same compact inspector pairs these choices with mass and velocity. One key leaves only the engraved trajectories. Next is lithography; timeline editing is outside this stage.
+6. **Atelier, gravitational lithography (5.2):** active orbital ink can be frozen into up to four independently visible and ordered plates. Geometry and pigment are fixed in the drawing frame; camera changes project every plate without altering the recorded path. A deliberate frame switch starts fresh active ink and offers to freeze the former view first. Local archives preserve the complete composition. No choreography or timeline editing.
 
 ## Milestone 1 requirements
 
