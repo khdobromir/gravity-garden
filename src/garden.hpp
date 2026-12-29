@@ -107,7 +107,7 @@ public:
     void remove(std::size_t i);
     void clear();
     // Atomic on failure. Softened point masses pass through; no merge or bounce.
-    bool step();
+    bool step(bool record=true);
     [[nodiscard]] double energy() const;
 };
 

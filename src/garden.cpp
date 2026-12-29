@@ -140,8 +140,9 @@ void World::clear() {
     bodies_.clear(); trails_.clear(); phase_=0;
     if(reference_==Reference::following) { reference_=Reference::inertial; followed_.reset(); }
 }
-bool World::step() {
+bool World::step(bool record) {
     if(!integrate(bodies_)) return false;
+    if(!record) return true;
     phase_=(phase_+1)%8; // 30 relative samples per simulated second.
     if(!phase_) {
         const auto center=origin();
