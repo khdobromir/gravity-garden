@@ -25,6 +25,10 @@ if(GARDEN_BUILD_APP)
   set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
   set(CUSTOMIZE_BUILD ON CACHE BOOL "" FORCE)
   set(SUPPORT_MODULE_RAUDIO ON CACHE BOOL "" FORCE)
+  # Event cues are synthesized PCM, so no compressed-audio loaders are needed.
+  foreach(format WAV OGG MP3 QOA FLAC XM MOD)
+    set(SUPPORT_FILEFORMAT_${format} OFF CACHE BOOL "" FORCE)
+  endforeach()
   set(SUPPORT_MODULE_RMODELS OFF CACHE BOOL "" FORCE)
   FetchContent_Declare(raylib
     URL https://codeload.github.com/raysan5/raylib/tar.gz/c1ab645ca298a2801097931d1079b10ff7eb9df8
